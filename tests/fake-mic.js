@@ -3,11 +3,35 @@
 // capture -> resample -> voice detection -> Quran model -> tracker.
 //   await __play([{ url: 'https://verses.quran.com/Alafasy/mp3/067001.mp3' }, { silence: 1500 }])
 //   await __play([{ word: [85, 17, 1] }, { word: [85, 1, 3] }])   // words from the bundled qari packs
+// Like a real microphone, each getUserMedia call gives its own track (so a second capture the app forgot to stop
+// stays live and can be counted), and the test can make the phone slow or interrupt it:
+//   window.__micDelayMs = 1200   each getUserMedia call answers that much later (a slow permission prompt)
+//   __micLive()                  how many tracks handed out are not stopped (more than 1 = a double capture)
+//   __micMute(true / false)      the system pauses / gives back the microphone: 'mute' / 'unmute' on the live
+//                                tracks, track.muted follows, and only silence comes through while muted
+//   __micCalls                   performance.now() of every getUserMedia call (when the app asked for the mic)
 (function () {
   const ctx = new AudioContext();
   window.__fakeCtx = ctx;
   const dest = ctx.createMediaStreamDestination();
-  navigator.mediaDevices.getUserMedia = async () => { if (ctx.state !== 'running') await ctx.resume(); return dest.stream; };
+  const bus = ctx.createGain(); bus.connect(dest); // (everything played goes through here: muting silences it)
+  const handed = [];
+  let muted = false;
+  window.__micCalls = [];
+  window.__micLive = () => handed.filter(t => t.readyState !== 'ended').length;
+  window.__micMute = on => {
+    muted = !!on; bus.gain.value = muted ? 0 : 1;
+    for (const t of handed) if (t.readyState !== 'ended') t.dispatchEvent(new Event(muted ? 'mute' : 'unmute'));
+  };
+  navigator.mediaDevices.getUserMedia = async () => {
+    window.__micCalls.push(performance.now());
+    if (window.__micDelayMs) await new Promise(r => setTimeout(r, window.__micDelayMs));
+    if (ctx.state !== 'running') await ctx.resume();
+    const s = dest.stream.clone();
+    for (const t of s.getAudioTracks()) { Object.defineProperty(t, 'muted', { get: () => muted, configurable: true }); handed.push(t); }
+    return s;
+  };
+  window.__fakeQueueEnd = () => queueEnd;
   const cache = {};
   const decodeUrl = url => (cache[url] = cache[url] || fetch(url).then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b)));
   const packs = {};
@@ -60,9 +84,9 @@
       if (it.rate && it.rate !== 1) { buf = stretch(buf, from, dur, it.rate); from = 0; dur = buf.duration; }
       // (decoding can take seconds the first time: never schedule into the past, which would shorten a pause)
       if (t < ctx.currentTime + 0.05) { const late = ctx.currentTime + 0.05 - t; t += late; }
-      const src = ctx.createBufferSource(); src.buffer = buf; src.connect(dest);
+      const src = ctx.createBufferSource(); src.buffer = buf; src.connect(bus);
       src.start(t, from, dur);
-      window.__played = window.__played || []; window.__played.push({ at: t, url: it.url, from: it.from || 0, to: it.to }); // (for lag measurements)
+      window.__played = window.__played || []; window.__played.push({ at: t, end: t + dur, url: it.url, from: it.from || 0, to: it.to }); // (for lag measurements)
       t += dur + (it.gap || 0) / 1000;
     }
     queueEnd = t;

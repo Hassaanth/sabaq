@@ -1,6 +1,9 @@
 // Chrome on a computer (the browser's own recognition, faked: words typed in as Chrome's results would come)
-const fs = require('fs'), path = require('path'); const { chromium } = require(process.env.PW_DIR + '/node_modules/playwright');
-const P = process.env.PROJ;
+const fs = require('fs'), path = require('path'); const { chromium } = require((process.env.PW_DIR || path.join(process.env.LOCALAPPDATA || '', 'sabaq-tools')) + '/node_modules/playwright');
+const P = process.env.PROJ || path.join(__dirname, '..');
+// (the test servers: ASR_URL or ASR, default 8788; URL, default 5175. Never the owner's live server)
+const ASR = require('./net-proxy.cjs').notLive(process.env.ASR_URL || process.env.ASR || 'ws://localhost:8788/asr');
+const PAGE = (() => { const u = new URL(process.env.URL || 'http://localhost:5175/index.html'); u.searchParams.set('fakesr', 'android'); return u.href; })();
 const T = [
   { name: 'Mulk 67:1-2 with Furqan open', open: 25, steps: [['say', 67, 1], ['say', 67, 2]], ok: r => !r.stopped && r.surah === 'Al-Mulk' && !r.marks.wrong && !r.marks.missed },
   { name: 'Furqan 25:61 with Mulk open', open: 67, steps: [['say', 25, 61], ['say', 25, 62]], ok: r => !r.stopped && r.surah === 'Al-Furqaan' && !r.marks.wrong && !r.marks.missed },
@@ -9,12 +12,12 @@ const T = [
   { name: 'mistake, corrected at once (word, then on)', open: 36, steps: [['say', 36, 80], ['words', ['اوليس', 'الذي', 'خلق', 'السماوات', 'والارض', 'بقادر', 'علي', 'ان', 'امره', 'مثلهم']], ['until', 'Stopped', 8000], ['words', ['يخلق', 'مثلهم', 'بلي', 'وهو', 'الخلاق', 'العليم']], ['say', 36, 82]], ok: r => r.marks.fixed && !r.marks.wrong && !r.marks.missed },
 ];
 (async () => {
-  const b = await chromium.launch({ executablePath: process.env.CHROME, args: ['--autoplay-policy=no-user-gesture-required'] }); let pass = 0;
+  const b = await chromium.launch({ executablePath: process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe', args: ['--autoplay-policy=no-user-gesture-required'] }); let pass = 0;
   for (const t of T) {
     const ctx = await b.newContext({ viewport: { width: 1200, height: 900 } });
-    await ctx.addInitScript({ content: fs.readFileSync(path.join(P, 'tests/fake-sr.js'), 'utf8') + `;localStorage.setItem('sabaq.recognizer2', JSON.stringify('browser')); localStorage.setItem('sabaq.surah', ${t.open}); localStorage.setItem('sabaq.asrServer', JSON.stringify('ws://localhost:8788/asr'));` });
+    await ctx.addInitScript({ content: fs.readFileSync(path.join(P, 'tests/fake-sr.js'), 'utf8') + `;localStorage.setItem('sabaq.recognizer2', JSON.stringify('browser')); localStorage.setItem('sabaq.surah', ${t.open}); localStorage.setItem('sabaq.asrServer', JSON.stringify(${JSON.stringify(ASR)}));` });
     const page = await ctx.newPage(); const errs = []; page.on('pageerror', e => errs.push(e.message));
-    await page.goto('http://localhost:5175/index.html?fakesr=android', { waitUntil: 'domcontentloaded' }); await page.waitForTimeout(2000);
+    await page.goto(PAGE, { waitUntil: 'domcontentloaded' }); await page.waitForTimeout(2000);
     await page.click('#micBtn'); await page.waitForTimeout(800);
     const log = [];
     for (const st of t.steps) {

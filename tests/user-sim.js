@@ -42,12 +42,21 @@
   }
   function note(text) { log.push(((performance.now() - t0) / 1000).toFixed(1) + 's >>> ' + text); }
   let lastEnd = null;
+  // what was said, and when (performance.now() of its first and last sample), for timing tests: __sim.said
+  const said = [], marks0 = {};
+  const toPerf = x => performance.now() + (x - window.__fakeCtx.currentTime) * 1000;
+  //   {mute: true / false}  the phone pauses / gives back the microphone (tests/fake-mic.js)
+  //   {mark: 'name'}        notes the time (performance.now()) in __sim.marks
+  //   {net: 'stall'}        tells the test's network proxy (window.__net, tests/link-sess.cjs) to stall / drop / pass
   async function run(script, opts = {}) {
     if (!rec) startRecording();
     for (let raw of script) {
       const it = parse(raw);
       if (it.pause) { note('(silent ' + it.pause + ' ms)'); await __play([{ silence: it.pause }]); continue; }
-      if (it.tap) { note('(taps the mic)'); document.getElementById('micBtn').click(); await new Promise(r => setTimeout(r, 300)); continue; }
+      if (it.tap) { note('(taps the mic)'); window.__tapAt = performance.now(); document.getElementById('micBtn').click(); await new Promise(r => setTimeout(r, 300)); continue; }
+      if (it.mute != null) { note(it.mute ? '(the phone pauses the microphone)' : '(the phone gives the microphone back)'); window.__micMute(it.mute); continue; }
+      if (it.mark) { marks0[it.mark] = performance.now(); continue; }
+      if (it.net) { note('(the network: ' + it.net + ')'); marks0['net-' + it.net] = performance.now(); await window.__net(it.net); continue; }
       if (it.until) {
         note('(waits for "' + it.until + '")');
         const end = performance.now() + (it.max || 15000);
@@ -60,6 +69,8 @@
       // a person who skips or swaps a word still finishes the word before it: a short natural gap at a jump
       const jump = lastEnd != null && Math.abs(segs[w1 - 1][0] - lastEnd) > 40;
       await __play([...(jump ? [{ silence: 120 }] : []), { url: t.url, from: segs[w1 - 1][0], to: segs[w2 - 1][1], rate: it.rate || window.__simRate || 1 }]);
+      const p = window.__played[window.__played.length - 1];
+      said.push({ what: it.s + ':' + it.a + (it.w ? ':' + w1 + '-' + w2 : ''), at: toPerf(p.at), end: toPerf(p.end) });
       lastEnd = segs[w2 - 1][1];
     }
   }
@@ -106,5 +117,5 @@
   }
   // position of a word in the whole Quran (first word of ayah a of surah s), from the page's own data
   function M_pos(s, a) { let p = 0; const Q = window.QURAN; for (let k = 0; k < s - 1; k++) for (const ay of Q[k].a) p += ay[0].split(' ').length; for (let k = 0; k < a - 1; k++) p += Q[s - 1].a[k][0].split(' ').length; return p; }
-  window.__sim = { run, report, startRecording, surah, lag };
+  window.__sim = { run, report, startRecording, surah, lag, said, marks: marks0 };
 })();

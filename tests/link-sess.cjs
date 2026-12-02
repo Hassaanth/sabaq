@@ -10,7 +10,8 @@ const { startProxy } = require('./net-proxy.cjs');
 const HONEST = /Reconnecting|Can.t reach|Slow connection|speech model|on this phone/;
 const words = (page, list) => page.evaluate(list => list.reduce((n, [s, a]) => n + window.QURAN[s - 1].a[a - 1][1].split(' ').length, 0), list);
 const CHECKS = {
-  stall: { script: [{ tap: true }, { pause: 1500 }, '67:1', { pause: 600 }, '67:2:1-5', { net: 'stall' }, '67:2:6-11', { pause: 500 }, '67:3', { pause: 600 }, '67:4', { pause: 2500 }, { tap: true }],
+  // (it ends about 10 s after the stall, before the app would give up and fetch its 38 MB on-device model)
+  stall: { script: [{ tap: true }, { pause: 1500 }, '67:1', { pause: 600 }, '67:2:1-5', { net: 'stall' }, '67:2:6-11', { pause: 1500 }, { tap: true }],
     judge: async (r) => {
       const s = r.marks['net-stall'], told = r.seen.find(x => x.at >= s && HONEST.test(x.status || x.toast || ''));
       const ms = told ? Math.round(told.at - s) : null;

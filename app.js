@@ -934,7 +934,10 @@
   // 1.5 s behind: the optional updates stop and the audio goes as 8-bit mu-law (half the bytes; the telephone's
   // encoding), for the rest of the connection. 5 s behind for 2 s: the status line says so. Silent while an answer is
   // due: a ping after 2 s; nothing at all after 4.5 s (8 s for a server that can't answer pings) and the connection is
-  // treated as lost, so it reconnects or the phone's model takes over instead of waiting for ever.
+  // treated as lost, so it reconnects or the phone's model takes over instead of waiting for ever. (Only what the
+  // server answers counts: a reading asked for, or a streamed phrase long enough to be read live, 0.5 s; a cough's few
+  // chunks are never answered. Open but no 'ready' within 12 s, time enough for a restarted server to load its models,
+  // is lost too.)
   const SLOW_BYTES = 48000, SLOW_SECS = 1.5, LAG_SECS = 5, LAG_MS = 2000;
   const FORCE_ULAW = /[?&]ulaw=1/.test(location.search); // (tests: mu-law from the first byte, when the server reads it)
   function ulaw(v) {
@@ -948,14 +951,14 @@
   class RemoteASR {
     constructor(url, onFail, opts = {}) {
       this.onmessage = null; this.onLag = null; this.sent = new Map(); this.queue = []; this.open = false; this.ended = false;
-      this.caps = {}; this.slow = false; this.lagging = false; this.behindSince = 0; this.waitFrom = 0; this.pinged = false; this.nets = []; this.netAt = 0;
+      this.caps = {}; this.slow = false; this.lagging = false; this.behindSince = 0; this.waitFrom = 0; this.pinged = false; this.nets = []; this.netAt = 0; this.openAt = 0; this.queueAnswered = false;
       const ws = this.ws = new WebSocket(url); ws.binaryType = 'arraybuffer';
       const fail = (wasOpen) => { if (this.ended) return; this.ended = true; clearTimeout(timer); clearInterval(this.tick); onFail(wasOpen); };
       this.fail = fail;
       const timer = setTimeout(() => { if (!this.open) { try { ws.close(); } catch (e) { /* gone */ } fail(false); } }, opts.openMs || 5000);
       ws.onopen = () => {
-        this.open = true; clearTimeout(timer);
-        if (this.queue.length) this.waitFrom = performance.now();
+        this.open = true; clearTimeout(timer); this.openAt = performance.now();
+        if (this.queueAnswered) this.waitFrom = this.openAt;
         for (const b of this.queue.splice(0)) ws.send(b);
         this.tick = setInterval(() => this.watch(), 500);
       };
@@ -964,7 +967,7 @@
         if (typeof e.data !== 'string') return;
         let m; try { m = JSON.parse(e.data); } catch (err) { return; }
         if (m.type === 'pong') return;
-        if (m.type === 'ready') this.caps = { ulaw: Array.isArray(m.enc) && m.enc.includes('ulaw'), ping: !!m.ping };
+        if (m.type === 'ready') this.caps = { ready: true, ulaw: Array.isArray(m.enc) && m.enc.includes('ulaw'), ping: !!m.ping };
         if (m.type === 'result' && m.kind === 'partial' && m.cap != null && !m.dropped) {
           const now = performance.now();
           this.nets.push(Math.max(0, now - m.cap - (m.wait || 0) - (m.ms || 0)) / 1000); if (this.nets.length > 3) this.nets.shift();
@@ -991,15 +994,18 @@
       if (b >= LAG_SECS) { if (!this.behindSince) this.behindSince = now; } else if (b < LAG_SECS * 0.6) this.behindSince = 0;
       const lagging = !!this.behindSince && now - this.behindSince >= LAG_MS;
       if (lagging !== this.lagging) { this.lagging = lagging; if (this.onLag) this.onLag(lagging); }
+      let quiet = 0;
       if (this.waitFrom) {
-        const quiet = now - this.waitFrom;
+        quiet = now - this.waitFrom;
         if (this.caps.ping && quiet >= 2000 && !this.pinged) { this.pinged = true; this.send({ t: 'ping' }); }
-        if (quiet >= (this.caps.ping ? 4500 : 8000)) {
-          if (window.__asrLog) window.__asrLog.push({ kind: 'link', seg: -1, at: now, text: 'no answer for ' + Math.round(quiet) + ' ms: connection lost' }); // dev-only
-          report('server-stalled', { quiet: Math.round(quiet), ping: !!this.caps.ping });
-          try { this.ws.close(); } catch (e) { /* gone */ }
-          this.fail(true);
-        }
+        if (quiet < (this.caps.ping ? 4500 : 8000)) quiet = 0;
+      }
+      if (!quiet && !this.caps.ready && now - this.openAt >= 12000) quiet = now - this.openAt;
+      if (quiet) {
+        if (window.__asrLog) window.__asrLog.push({ kind: 'link', seg: -1, at: now, text: 'no answer for ' + Math.round(quiet) + ' ms' + (this.caps.ready ? '' : ' (never ready)') + ': connection lost' }); // dev-only
+        report('server-stalled', { quiet: Math.round(quiet), ping: !!this.caps.ping, ready: !!this.caps.ready });
+        try { this.ws.close(); } catch (e) { /* gone */ }
+        this.fail(true);
       }
     }
     goSlow(b) {
@@ -1007,7 +1013,8 @@
       if (window.__asrLog) window.__asrLog.push({ kind: 'link', seg: -1, at: performance.now(), text: 'behind ' + b.toFixed(1) + ' s: less sent' + (this.caps.ulaw ? ', mu-law' : '') }); // dev-only
       report('link-slow', { behind: +b.toFixed(2), buffered: this.ws.bufferedAmount || 0, ulaw: !!this.caps.ulaw });
     }
-    send(head, pcm) {
+    // answered: the server will answer this message (see watch)
+    send(head, pcm, answered = true) {
       // (read before each send: still more than 48 kB waiting, as at the last check, means the link is behind)
       if (this.open && !this.slow && this.bufHigh && (this.ws.bufferedAmount || 0) > SLOW_BYTES) this.goSlow(this.ws.bufferedAmount / 32000);
       const n = pcm ? pcm.length : 0, mu = n > 0 && this.caps.ulaw && (this.slow || FORCE_ULAW);
@@ -1019,13 +1026,13 @@
       new Uint8Array(buf, 4, h.length).set(h);
       if (mu) { const o = new Uint8Array(buf, 4 + h.length, n); for (let i = 0; i < n; i++) o[i] = ulaw(pcm[i]); }
       else if (n) { const o = new Int16Array(buf, 4 + h.length, n); for (let i = 0; i < n; i++) { const v = pcm[i]; o[i] = v >= 1 ? 32767 : v <= -1 ? -32768 : v * 32767; } }
-      if (this.open) { this.ws.send(buf); if (!this.waitFrom) this.waitFrom = performance.now(); } else this.queue.push(buf);
+      if (this.open) { this.ws.send(buf); if (answered && !this.waitFrom) this.waitFrom = performance.now(); } else { this.queue.push(buf); if (answered) this.queueAnswered = true; }
     }
     postMessage(m) {
       if (m.type !== 'run') return; // the server has its own model
       if (m.kind === 'verify' || m.seg < 0) { this.send({ t: 'full', id: m.id, kind: m.kind, seg: m.seg, windows: m.windows }, m.audio); return; }
       const done = this.sent.get(m.seg) || 0;
-      if (m.audio.length > done) { this.send({ t: 'chunk', seg: m.seg }, m.audio.subarray(done)); this.sent.set(m.seg, m.audio.length); }
+      if (m.audio.length > done) { this.send({ t: 'chunk', seg: m.seg }, m.audio.subarray(done), false); this.sent.set(m.seg, m.audio.length); }
       while (this.sent.size > 8) this.sent.delete(this.sent.keys().next().value);
       this.send({ t: 'run', kind: m.kind, seg: m.seg, len: m.audio.length, whole: !!m.whole, cap: m.cap });
     }
@@ -1033,8 +1040,9 @@
     sendChunk(seg, pcm, whole, cap, win, full) {
       // (the words expected next are optional: not sent while the connection is behind)
       const h = { t: 'chunk', seg, live: 1, whole: !!whole, cap }; if (win && !this.slow) h.win = win; if (full) h.full = 1;
-      this.send(h, pcm);
-      this.sent.set(seg, (this.sent.get(seg) || 0) + pcm.length);
+      const total = (this.sent.get(seg) || 0) + pcm.length;
+      this.send(h, pcm, total >= 8000); // (the server reads a phrase live from its first 0.5 s)
+      this.sent.set(seg, total);
       while (this.sent.size > 8) this.sent.delete(this.sent.keys().next().value);
     }
     terminate() { this.ended = true; clearInterval(this.tick); try { this.ws.close(); } catch (e) { /* gone */ } }
@@ -1132,7 +1140,7 @@
     on: false, seg: 0, inSpeech: false, suspectAt: -1, inflightF: null, retries: 0, buf: [], len: 0, pre: [], preLen: 0, run: 0, silence: 0,
     floor: 0.004, busy: false, finals: [], partial: null, lastPartial: 0, rs: null, frame: [], frameLen: 0, ms: [],
     busyKind: '', slowCached: false, chunkCached: 7, busyP: false, unsent: [], unsentLen: 0, streamSeg: -1, inflightP: 0, srvStream: 0, lastLive: { seg: -1, len: 0 }, judging: null, busyF: false, lanes: 1, pendingFinal: new Set(), cutNow: false, cutAt: 0, cutMid: new Set(), costA: 1000, perSec: [], agree: { seg: -1, prev: [], done: 0, locked: [] }, judgedSeg: 0, threads: 1, chain: Promise.resolve(), audioOf: new Map(), verifyWait: null, frames: 0, level: 0, recent: [], voicedN: 0, ctx: null, nonzero: false, watch: 0, rebuilt: false,
-    startId: 0, finding: false, paused: false, pausedBy: { track: false, ctx: false }, lagging: false, lostAt: 0, lookedUp: false,
+    startId: 0, finding: 0, paused: false, pausedBy: { track: false, ctx: false }, lagging: false, lostAt: 0, lookedUp: false,
 
     loadPct() {
       let l = 0, t = 0;
@@ -1321,12 +1329,13 @@
     },
     // where the speech server is, for a start: the page's own lookup (up to 4 s), or, if it found none (the server was
     // restarting, say), one more look (up to 5 s), switching to the server if it is back
+    // (finding counts the lookups still running: a start, stopped and started again, can have two)
     async findServerForStart() {
-      this.finding = true;
+      this.finding++;
       try {
         await Promise.race([asrServerReady, new Promise(r => setTimeout(r, 4000))]);
         if (!asrServer) { await Promise.race([findServer(), new Promise(r => setTimeout(r, 5000))]); if (asrServer && this.worker && !this.remote) { try { this.worker.terminate(); } catch (e) { /* gone */ } this.worker = null; this.ready = false; } }
-      } finally { this.finding = false; }
+      } finally { this.finding--; }
     },
     // The phone can take the microphone away for a while (a call, Siri, another app recording): its track is then
     // "muted", or the audio engine "interrupted". The status says so, and Sabaq carries on when it comes back.

@@ -362,7 +362,10 @@
       }
       return;
     }
-    if (live && Input.kind === 'model' && !ModelMic.ready && ModelMic.remote) {
+    // ("You can start reciting" only once the microphone is on: from then on, what is recited is kept until it is read)
+    if (live && Input.kind === 'model' && !ModelMic.on) { st.dataset.live = 'finding'; tx.textContent = 'Starting the microphone…'; return; }
+    if (live && Input.kind === 'model' && ModelMic.paused) { st.dataset.live = 'finding'; tx.textContent = 'The phone paused the microphone. Sabaq carries on when it is back.'; return; }
+    if (live && Input.kind === 'model' && !ModelMic.ready && (ModelMic.remote || ModelMic.finding)) {
       st.dataset.live = 'finding'; tx.textContent = ModelMic.retries ? 'Reconnecting to Sabaq\'s speech server… Keep reciting; nothing is lost.' : 'Connecting to Sabaq\'s speech server… You can start reciting.'; return;
     }
     if (live && Input.kind === 'model' && !ModelMic.ready) {
@@ -372,6 +375,7 @@
         : 'Getting the Quran speech model ready… You can start reciting.';
       return;
     }
+    if (live && Input.kind === 'model' && ModelMic.remote && ModelMic.lagging) { st.dataset.live = 'finding'; tx.textContent = 'Slow connection. Sabaq is catching up.'; return; }
     // Sabaq's own model: say when a phrase was heard and is still being read (slower phones)
     const reading = live && Input.kind === 'model' && (ModelMic.finals.length > 0 || ModelMic.busyKind === 'final' || ModelMic.busyKind === 'verify');
     if (live && !locked) {
@@ -924,41 +928,125 @@
   // ---- Sabaq's speech server: recognition on a server, the way Tarteel does it (and Google for Chrome).
   // Same messages as the in-browser worker. Each phrase's audio is uploaded once, as it grows (16-bit,
   // 32 KB/s); a reading then only names the phrase and how much of it to read.
+  // How a connection that can't keep up is handled (a slow uplink, a congested tunnel). Its backlog is measured two
+  // ways: what the browser still holds to send (ws.bufferedAmount; 16-bit audio is 32 kB a second), and how late the
+  // server's live readings come back over the network (their round trip, less the server's own wait and model time).
+  // 1.5 s behind: the optional updates stop and the audio goes as 8-bit mu-law (half the bytes; the telephone's
+  // encoding), for the rest of the connection. 5 s behind for 2 s: the status line says so. Silent while an answer is
+  // due: a ping after 2 s; nothing at all after 4.5 s (15 s for an older server that can't answer pings:
+  // a busy one's queue was seen to keep it quiet for 8 s) and the connection is
+  // treated as lost, so it reconnects or the phone's model takes over instead of waiting for ever. (Only what the
+  // server answers counts: a reading asked for, or a streamed phrase long enough to be read live, 0.5 s; a cough's few
+  // chunks are never answered. Open but no 'ready' within 12 s, time enough for a restarted server to load its models,
+  // is lost too.)
+  const SLOW_BYTES = 48000, SLOW_SECS = 1.5, LAG_SECS = 5, LAG_MS = 2000;
+  const FORCE_ULAW = /[?&]ulaw=1/.test(location.search); // (tests: mu-law from the first byte, when the server reads it)
+  function ulaw(v) {
+    let s = v >= 1 ? 32767 : v <= -1 ? -32768 : Math.round(v * 32767);
+    const sign = s < 0 ? 0x80 : 0; if (s < 0) s = -s;
+    if (s > 32635) s = 32635;
+    s += 0x84;
+    let exp = 7; for (let m = 0x4000; (s & m) === 0 && exp > 0; m >>= 1) exp--;
+    return ~(sign | (exp << 4) | ((s >> (exp + 3)) & 0x0f)) & 0xff;
+  }
   class RemoteASR {
-    constructor(url, onFail) {
-      this.onmessage = null; this.sent = new Map(); this.queue = []; this.open = false; this.ended = false;
+    constructor(url, onFail, opts = {}) {
+      this.onmessage = null; this.onLag = null; this.sent = new Map(); this.queue = []; this.open = false; this.ended = false;
+      this.caps = {}; this.slow = false; this.lagging = false; this.behindSince = 0; this.waitFrom = 0; this.pinged = false; this.nets = []; this.netAt = 0; this.openAt = 0; this.queueAnswered = false;
       const ws = this.ws = new WebSocket(url); ws.binaryType = 'arraybuffer';
-      const fail = (wasOpen) => { if (this.ended) return; this.ended = true; clearTimeout(timer); onFail(wasOpen); };
-      const timer = setTimeout(() => { if (!this.open) { try { ws.close(); } catch (e) { /* gone */ } fail(false); } }, 5000);
-      ws.onopen = () => { this.open = true; clearTimeout(timer); for (const b of this.queue.splice(0)) ws.send(b); };
-      ws.onmessage = e => { if (typeof e.data === 'string' && this.onmessage) { try { this.onmessage({ data: JSON.parse(e.data) }); } catch (err) { /* bad message */ } } };
+      const fail = (wasOpen) => { if (this.ended) return; this.ended = true; clearTimeout(timer); clearInterval(this.tick); onFail(wasOpen); };
+      this.fail = fail;
+      const timer = setTimeout(() => { if (!this.open) { try { ws.close(); } catch (e) { /* gone */ } fail(false); } }, opts.openMs || 5000);
+      ws.onopen = () => {
+        this.open = true; clearTimeout(timer); this.openAt = performance.now();
+        if (this.queueAnswered) this.waitFrom = this.openAt;
+        for (const b of this.queue.splice(0)) ws.send(b);
+        this.tick = setInterval(() => this.watch(), 500);
+      };
+      ws.onmessage = e => {
+        this.waitFrom = 0; this.pinged = false;
+        if (typeof e.data !== 'string') return;
+        let m; try { m = JSON.parse(e.data); } catch (err) { return; }
+        if (m.type === 'pong') return;
+        if (m.type === 'ready') this.caps = { ready: true, ulaw: Array.isArray(m.enc) && m.enc.includes('ulaw'), ping: !!m.ping };
+        if (m.type === 'result' && m.kind === 'partial' && m.cap != null && !m.dropped) {
+          const now = performance.now();
+          this.nets.push(Math.max(0, now - m.cap - (m.wait || 0) - (m.ms || 0)) / 1000); if (this.nets.length > 3) this.nets.shift();
+          this.netAt = now;
+        }
+        if (this.onmessage) { try { this.onmessage({ data: m }); } catch (err) { /* bad message */ } }
+      };
       ws.onclose = () => fail(this.open);
     }
-    send(head, pcm) {
+    // seconds of audio the connection is behind: the smallest of the last three live readings' network delays (so a
+    // moment when this page was busy is not taken for a slow network), or what the browser still holds to send, when it
+    // held more than 48 kB at the last check too (one big message, a whole phrase sent after a reconnection, leaves in
+    // a moment on a good connection)
+    behind() {
+      const net = this.nets.length && performance.now() - this.netAt < 4000 ? Math.min(...this.nets) : 0;
+      const buf = this.ws.bufferedAmount || 0;
+      return Math.max(buf > SLOW_BYTES && this.bufHigh ? buf / 32000 : 0, net);
+    }
+    watch() {
+      if (this.ended || !this.open) return;
+      const now = performance.now(), b = this.behind();
+      this.bufHigh = (this.ws.bufferedAmount || 0) > SLOW_BYTES;
+      if (b >= SLOW_SECS && !this.slow) this.goSlow(b);
+      if (b >= LAG_SECS) { if (!this.behindSince) this.behindSince = now; } else if (b < LAG_SECS * 0.6) this.behindSince = 0;
+      const lagging = !!this.behindSince && now - this.behindSince >= LAG_MS;
+      if (lagging !== this.lagging) { this.lagging = lagging; if (this.onLag) this.onLag(lagging); }
+      let quiet = 0;
+      if (this.waitFrom) {
+        quiet = now - this.waitFrom;
+        if (this.caps.ping && quiet >= 2000 && !this.pinged) { this.pinged = true; this.send({ t: 'ping' }); }
+        if (quiet < (this.caps.ping ? 4500 : 15000)) quiet = 0;
+      }
+      if (!quiet && !this.caps.ready && now - this.openAt >= 12000) quiet = now - this.openAt;
+      if (quiet) {
+        if (window.__asrLog) window.__asrLog.push({ kind: 'link', seg: -1, at: now, text: 'no answer for ' + Math.round(quiet) + ' ms' + (this.caps.ready ? '' : ' (never ready)') + ': connection lost' }); // dev-only
+        report('server-stalled', { quiet: Math.round(quiet), ping: !!this.caps.ping, ready: !!this.caps.ready });
+        try { this.ws.close(); } catch (e) { /* gone */ }
+        this.fail(true);
+      }
+    }
+    goSlow(b) {
+      this.slow = true;
+      if (window.__asrLog) window.__asrLog.push({ kind: 'link', seg: -1, at: performance.now(), text: 'behind ' + b.toFixed(1) + ' s: less sent' + (this.caps.ulaw ? ', mu-law' : '') }); // dev-only
+      report('link-slow', { behind: +b.toFixed(2), buffered: this.ws.bufferedAmount || 0, ulaw: !!this.caps.ulaw });
+    }
+    // answered: the server will answer this message (see watch)
+    send(head, pcm, answered = true) {
+      // (read before each send: still more than 48 kB waiting, as at the last check, means the link is behind)
+      if (this.open && !this.slow && this.bufHigh && (this.ws.bufferedAmount || 0) > SLOW_BYTES) this.goSlow(this.ws.bufferedAmount / 32000);
+      const n = pcm ? pcm.length : 0, mu = n > 0 && this.caps.ulaw && (this.slow || FORCE_ULAW);
+      if (mu) head.enc = 'ulaw';
       let h = new TextEncoder().encode(JSON.stringify(head));
       if (h.length % 2) h = new TextEncoder().encode(JSON.stringify(head) + ' ');
-      const n = pcm ? pcm.length : 0, buf = new ArrayBuffer(4 + h.length + n * 2);
+      const buf = new ArrayBuffer(4 + h.length + n * (mu ? 1 : 2));
       new DataView(buf).setUint32(0, h.length, true);
       new Uint8Array(buf, 4, h.length).set(h);
-      if (n) { const o = new Int16Array(buf, 4 + h.length, n); for (let i = 0; i < n; i++) { const v = pcm[i]; o[i] = v >= 1 ? 32767 : v <= -1 ? -32768 : v * 32767; } }
-      if (this.open) this.ws.send(buf); else this.queue.push(buf);
+      if (mu) { const o = new Uint8Array(buf, 4 + h.length, n); for (let i = 0; i < n; i++) o[i] = ulaw(pcm[i]); }
+      else if (n) { const o = new Int16Array(buf, 4 + h.length, n); for (let i = 0; i < n; i++) { const v = pcm[i]; o[i] = v >= 1 ? 32767 : v <= -1 ? -32768 : v * 32767; } }
+      if (this.open) { this.ws.send(buf); if (answered && !this.waitFrom) this.waitFrom = performance.now(); } else { this.queue.push(buf); if (answered) this.queueAnswered = true; }
     }
     postMessage(m) {
       if (m.type !== 'run') return; // the server has its own model
       if (m.kind === 'verify' || m.seg < 0) { this.send({ t: 'full', id: m.id, kind: m.kind, seg: m.seg, windows: m.windows }, m.audio); return; }
       const done = this.sent.get(m.seg) || 0;
-      if (m.audio.length > done) { this.send({ t: 'chunk', seg: m.seg }, m.audio.subarray(done)); this.sent.set(m.seg, m.audio.length); }
+      if (m.audio.length > done) { this.send({ t: 'chunk', seg: m.seg }, m.audio.subarray(done), false); this.sent.set(m.seg, m.audio.length); }
       while (this.sent.size > 8) this.sent.delete(this.sent.keys().next().value);
       this.send({ t: 'run', kind: m.kind, seg: m.seg, len: m.audio.length, whole: !!m.whole, cap: m.cap });
     }
     // streaming: more audio of the phrase being recited (the server reads it as it comes)
     sendChunk(seg, pcm, whole, cap, win, full) {
-      const h = { t: 'chunk', seg, live: 1, whole: !!whole, cap }; if (win) h.win = win; if (full) h.full = 1;
-      this.send(h, pcm);
-      this.sent.set(seg, (this.sent.get(seg) || 0) + pcm.length);
+      // (the words expected next are optional: not sent while the connection is behind)
+      const h = { t: 'chunk', seg, live: 1, whole: !!whole, cap }; if (win && !this.slow) h.win = win; if (full) h.full = 1;
+      const total = (this.sent.get(seg) || 0) + pcm.length;
+      this.send(h, pcm, total >= 8000); // (the server reads a phrase live from its first 0.5 s)
+      this.sent.set(seg, total);
       while (this.sent.size > 8) this.sent.delete(this.sent.keys().next().value);
     }
-    terminate() { this.ended = true; try { this.ws.close(); } catch (e) { /* gone */ } }
+    terminate() { this.ended = true; clearInterval(this.tick); try { this.ws.close(); } catch (e) { /* gone */ } }
   }
   // Where the speech server is: ?asr=wss://… (remembered; ?asr=off to stop), else the site's own server when
   // the page is served by one (it answers /health), else none (the model runs in the browser).
@@ -968,14 +1056,17 @@
   // slept, for one), so it is looked up again whenever the server can't be reached, not only when the page opens.
   // Used only if the server answers. (A query that changes every time: GitHub Pages' cache could otherwise hand out
   // an address up to 10 minutes old.)
+  // (the whole lookup, both requests, within `timeout`: a hung network must not hold anything up for longer)
   async function lookUpServer(timeout) {
-    const a = await fetch('asr-url.json?t=' + Date.now(), { cache: 'no-store' }).then(x => (x.ok ? x.json() : null)).catch(() => null);
-    if (!a || !/^https:\/\//.test(a.url || '')) return null;
-    const base = a.url.replace(/\/+$/, ''), ctl = new AbortController(), t = setTimeout(() => ctl.abort(), timeout);
-    reportTo = base;
-    const h = await fetch(base + '/health', { cache: 'no-store', mode: 'cors', signal: ctl.signal }).then(x => (x.ok ? x.json() : null)).catch(() => null);
-    clearTimeout(t);
-    return h && h.ready ? base.replace(/^https/, 'wss') + '/asr' : null;
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), timeout);
+    try {
+      const a = await fetch('asr-url.json?t=' + Date.now(), { cache: 'no-store', signal: ctl.signal }).then(x => (x.ok ? x.json() : null)).catch(() => null);
+      if (!a || !/^https:\/\//.test(a.url || '')) return null;
+      const base = a.url.replace(/\/+$/, '');
+      reportTo = base;
+      const h = await fetch(base + '/health', { cache: 'no-store', mode: 'cors', signal: ctl.signal }).then(x => (x.ok ? x.json() : null)).catch(() => null);
+      return h && h.ready ? base.replace(/^https/, 'wss') + '/asr' : null;
+    } finally { clearTimeout(t); }
   }
   async function findServer() {
     try {
@@ -1044,23 +1135,26 @@
   // reciter pauses, and each phrase is transcribed by Tarteel's Quran Whisper model in a worker.
   // While a phrase is still being recited, it is transcribed every ~1.2 s for live tracking.
   const SLOW_MS = +new URLSearchParams(location.search).get('slowms') || 5000; // (dev: ?slowms= tests the slow-device mode)
+  const MIC = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } };
   const ModelMic = {
     worker: null, ready: false, failed: false, files: {}, stream: null, src: null, node: null, sink: null,
     on: false, seg: 0, inSpeech: false, suspectAt: -1, inflightF: null, retries: 0, buf: [], len: 0, pre: [], preLen: 0, run: 0, silence: 0,
     floor: 0.004, busy: false, finals: [], partial: null, lastPartial: 0, rs: null, frame: [], frameLen: 0, ms: [],
     busyKind: '', slowCached: false, chunkCached: 7, busyP: false, unsent: [], unsentLen: 0, streamSeg: -1, inflightP: 0, srvStream: 0, lastLive: { seg: -1, len: 0 }, judging: null, busyF: false, lanes: 1, pendingFinal: new Set(), cutNow: false, cutAt: 0, cutMid: new Set(), costA: 1000, perSec: [], agree: { seg: -1, prev: [], done: 0, locked: [] }, judgedSeg: 0, threads: 1, chain: Promise.resolve(), audioOf: new Map(), verifyWait: null, frames: 0, level: 0, recent: [], voicedN: 0, ctx: null, nonzero: false, watch: 0, rebuilt: false,
+    startId: 0, finding: 0, paused: false, pausedBy: { track: false, ctx: false }, lagging: false, lostAt: 0, lookedUp: false,
 
     loadPct() {
       let l = 0, t = 0;
       for (const k in this.files) { l += this.files[k].loaded; t += this.files[k].total; }
       return t ? Math.min(99, Math.round(l / t * 100)) : 0;
     },
-    init(local) {
+    init(local, openMs) {
       if (this.worker) return;
       if (!local && asrServer) {
         this.remote = true;
-        this.worker = new RemoteASR(asrServer, wasOpen => this.lost(wasOpen));
+        this.worker = new RemoteASR(asrServer, wasOpen => this.lost(wasOpen), { openMs });
         this.worker.onmessage = e => this.onMessage(e.data);
+        this.worker.onLag = v => { this.lagging = v; renderStatus(); };
         return;
       }
       this.remote = false;
@@ -1081,30 +1175,38 @@
       const slowX = +(new URLSearchParams(location.search).get('asrslow') || 0);
       this.worker.postMessage({ type: 'load', slow: slowX > 1 ? slowX : 0 });
     },
-    // The server connection dropped (a tunnel hiccup, the server restarting, the phone switching networks).
-    // Reconnect first (the phrase in progress is re-sent in full); only after ~7 s of failed tries does the
-    // slower model on the phone take over, said on screen, and the server is tried again every 15 s.
+    // The server connection dropped (a tunnel hiccup, the server restarting, the phone switching networks), or went
+    // silent (see RemoteASR.watch). Reconnect first (the phrases heard meanwhile wait in the queue; the one in progress
+    // is re-sent in full), each try given 2 s to open, the site asked once where the server is now; after 10 s in all
+    // the slower model on the phone takes over, said on screen, and the server is tried again every 15 s.
     lost(wasOpen) {
-      this.worker = null; this.ready = false; this.busy = false; this.busyKind = ''; this.busyP = this.busyF = false; this.inflightP = 0;
+      this.worker = null; this.ready = false; this.busy = false; this.busyKind = ''; this.busyP = this.busyF = false; this.inflightP = 0; this.lagging = false;
       this.streamSeg = -1; this.unsent = []; this.unsentLen = 0; this.lastLive = { seg: -1, len: 0 };
       if (this.verifyWait) { const w = this.verifyWait; this.verifyWait = null; w.f(null); }
       this.finals = this.finals.filter(j => j.seg >= 0); // (a check nobody waits for any more must not be sent later)
       if (this.inflightF && this.inflightF.seg >= 0) this.finals.unshift(this.inflightF);
       this.inflightF = null;
+      const now = performance.now();
+      if (!this.lostAt) { this.lostAt = now; this.lookedUp = false; }
       this.retries = (this.retries || 0) + 1;
-      const waits = [300, 1000, 2000, 4000];
-      if (this.retries <= waits.length) {
+      const left = 10000 - (now - this.lostAt);
+      if (left > 400) {
         this.remote = true;
         if (this.retries === 1 && wasOpen) toast('Reconnecting to Sabaq\'s speech server…', 3000);
         clearTimeout(this.retryTimer);
-        // (from the second try on, ask the site where the server is now: its address may have changed)
+        const wait = Math.min([300, 1000, 1500, 2000][Math.min(3, this.retries - 1)], left - 300);
         this.retryTimer = setTimeout(async () => {
-          if (!serverFixed && this.retries >= 2) { const u = await lookUpServer(4000); if (u) asrServer = u; }
-          if (!this.worker) this.init();
-        }, waits[this.retries - 1]);
+          // (once, from the second try on: ask the site where the server is now, its address may have changed)
+          if (!serverFixed && this.retries >= 2 && !this.lookedUp) {
+            this.lookedUp = true;
+            const t = Math.max(500, Math.min(2000, 10000 - (performance.now() - this.lostAt) - 500));
+            const u = await lookUpServer(t); if (u) asrServer = u;
+          }
+          if (!this.worker && this.remote) this.init(false, Math.max(500, Math.min(2000, 10000 - (performance.now() - this.lostAt))));
+        }, Math.max(0, wait));
         renderStatus(); return;
       }
-      this.retries = 0; this.remote = false; this.pendingFinal.clear();
+      this.retries = 0; this.lostAt = 0; this.remote = false; this.pendingFinal.clear();
       report('server-lost', { server: asrServer });
       toast('Can\'t reach Sabaq\'s speech server. Using the slower model on this phone for now; Sabaq switches back when the server returns.', 7000);
       this.init(true); renderStatus();
@@ -1143,7 +1245,7 @@
         if (m.total) this.files[m.file] = { loaded: m.loaded, total: m.total };
         if (this.on) renderStatus();
       } else if (m.type === 'ready') {
-        this.updateSpeed(); this.ready = true; this.retries = 0; this.threads = m.threads || 1; this.lanes = m.lanes || 1; this.srvStream = m.stream || 0; this.inflightP = 0; this.models = m.models || null; this.canScore = !!m.score; this.canTrack = !!m.track; this.winBase = -1; if (m.warm) this.costA = m.warm; renderStatus(); this.pump();
+        this.updateSpeed(); this.ready = true; this.retries = 0; this.lostAt = 0; this.threads = m.threads || 1; this.lanes = m.lanes || 1; this.srvStream = m.stream || 0; this.inflightP = 0; this.models = m.models || null; this.canScore = !!m.score; this.canTrack = !!m.track; this.winBase = -1; if (m.warm) this.costA = m.warm; renderStatus(); this.pump();
       } else if (m.type === 'error') {
         this.failed = true;
         toast('Could not download the speech model. Check the connection and tap the mic again.', 6000);
@@ -1189,36 +1291,92 @@
         if (!this.on && !this.busy && !this.finals.length) settle();
       }
     },
+    // The microphone is asked for at once, inside the tap (where Safari is surest to allow it), while the speech server
+    // is still being looked for: what is recited meanwhile is kept (each phrase waits in the queue lost() also uses) and
+    // read as soon as the server answers. A tap while it starts cancels it: every await below checks that this start is
+    // still the latest (startId, raised by start() and stop()), and a stale one stops the microphone it was given.
     async start() {
       const a = audio(); // inside the tap: lets the qari play later (iPhone)
       if (!a) { toast('Audio is not available in this browser.', 4000); return; }
+      const id = ++this.startId;
       setMic('starting');
-      await Promise.race([asrServerReady, new Promise(r => setTimeout(r, 4000))]);
-      // (no server when the page opened, e.g. it was restarting: look again now, and use it if it is back)
-      if (!asrServer) { await Promise.race([findServer(), new Promise(r => setTimeout(r, 5000))]); if (asrServer && this.worker && !this.remote) { try { this.worker.terminate(); } catch (e) { /* gone */ } this.worker = null; this.ready = false; } }
-      this.init();
-      try {
-        this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-      } catch (err) {
+      let mic;
+      try { mic = navigator.mediaDevices.getUserMedia(MIC); } catch (err) { mic = Promise.reject(err); }
+      // (the server: connected to as soon as it is known, while the microphone starts, as before; until it answers,
+      // the phrases wait, and the status says so)
+      this.findServerForStart().then(() => { if (id === this.startId) { this.init(); renderStatus(); } });
+      let stream;
+      try { stream = await mic; }
+      catch (err) {
+        if (id !== this.startId) return;
         setMic('idle');
         report('mic-failed', { name: err && err.name, msg: String(err && err.message).slice(0, 160) });
         toast(IS_IOS ? 'Microphone blocked. Allow it for this site: Settings › Safari › Microphone, then reload.'
           : 'Microphone access was blocked. Allow it in the browser and try again.', 7000);
         return;
       }
+      if (id !== this.startId) { stream.getTracks().forEach(t => t.stop()); return; } // (stopped, or started again, meanwhile)
+      this.stream = stream;
       this.on = true; this.inSpeech = false; this.buf = []; this.len = 0; this.pre = []; this.preLen = 0; this.run = 0; this.silence = 0;
-      this.frame = []; this.recent = []; this.frames = 0; this.level = 0; this.rebuilt = false;
-      await this.connect(a);
-      this.stream.getAudioTracks().forEach(t => { t.onended = () => { if (this.on) { toast('The microphone stopped.', 4000); this.stop(); } }; });
+      this.frame = []; this.recent = []; this.frames = 0; this.level = 0; this.rebuilt = false; this.pausedBy = { track: false, ctx: false }; this.paused = false;
+      this.watchTrack(stream);
+      const ok = await this.connect(a, stream);
+      if (!ok || id !== this.startId) { stream.getTracks().forEach(t => t.stop()); return; }
       setMic('listening');
       this.meter();
       clearInterval(this.diagTimer);
       this.diagTimer = setInterval(() => { if (!this.on) { clearInterval(this.diagTimer); return; } if (Diag.rows.length) report('timing', Object.assign(Diag.summary(), { wps: +wordsPerSec().toFixed(2), remote: !!this.remote })); }, 30000);
       setTimeout(() => report('mic', { capture: this.capture, rate: this.rate, ctx: this.ctx && this.ctx.state, frames: this.frames, level: +this.level.toFixed(4), remote: !!this.remote, ready: this.ready, server: asrServer }), 4000);
     },
+    // where the speech server is, for a start: the page's own lookup (up to 4 s), or, if it found none (the server was
+    // restarting, say), one more look (up to 5 s), switching to the server if it is back
+    // (finding counts the lookups still running: a start, stopped and started again, can have two)
+    async findServerForStart() {
+      this.finding++;
+      try {
+        await Promise.race([asrServerReady, new Promise(r => setTimeout(r, 4000))]);
+        if (!asrServer) { await Promise.race([findServer(), new Promise(r => setTimeout(r, 5000))]); if (asrServer && this.worker && !this.remote) { try { this.worker.terminate(); } catch (e) { /* gone */ } this.worker = null; this.ready = false; } }
+      } finally { this.finding--; }
+    },
+    // The phone can take the microphone away for a while (a call, Siri, another app recording): its track is then
+    // "muted", or the audio engine "interrupted". The status says so, and Sabaq carries on when it comes back.
+    watchTrack(stream) {
+      for (const t of stream.getAudioTracks()) {
+        t.onended = () => { if (this.on && this.stream === stream) { toast('The microphone stopped.', 4000); this.stop(); } };
+        t.onmute = () => { if (this.on && this.stream === stream) { this.setPaused('track', true); report('mic-muted', { visible: document.visibilityState }); } };
+        t.onunmute = () => { if (this.stream === stream) this.setPaused('track', false); };
+      }
+    },
+    setPaused(by, on) {
+      this.pausedBy[by] = on;
+      if (by === 'ctx' && !on && document.visibilityState === 'visible') this.checkMuted();
+      const p = !!(this.pausedBy.track || this.pausedBy.ctx);
+      if (p === this.paused) return;
+      this.paused = p;
+      if (p && this.inSpeech) this.endSegment(); // (the phrase heard so far is judged now, not glued to what comes after)
+      if (!p) { this.frames = 0; clearTimeout(this.watch); this.watch = setTimeout(() => this.check(), 2000); }
+      if (window.__asrLog) window.__asrLog.push({ kind: 'mic', seg: this.seg, at: performance.now(), text: (p ? 'paused by ' : 'back from ') + by }); // dev-only
+      renderStatus();
+    },
+    // A new microphone track, when the phone has kept the old one muted for 3 s after Sabaq came back to the screen
+    async newTrack() {
+      const id = this.startId, old = this.stream;
+      let s;
+      try { s = await navigator.mediaDevices.getUserMedia(MIC); }
+      catch (e) { if (id === this.startId && this.on) { toast('The microphone is still paused. Tap the mic to carry on.', 5000); this.stop(); } return; }
+      if (id !== this.startId || !this.on || this.stream !== old) { s.getTracks().forEach(t => t.stop()); return; }
+      if (this.inSpeech) this.endSegment();
+      this.stream = s; this.watchTrack(s);
+      if (old) old.getTracks().forEach(t => t.stop());
+      this.pausedBy.track = false;
+      report('mic-renewed', {});
+      const ok = await this.connect(this.ctx && this.ctx.state !== 'closed' ? this.ctx : audio(), s);
+      if (ok) this.setPaused('track', false);
+    },
     // iPhone Safari pauses the microphone (and may close the connection) when the page goes to the background or
     // the screen locks. Going away: the phrase being heard is finished now (so it is judged, not glued to what
-    // comes after). Coming back: the audio is resumed and checked; a microphone the system took away needs a tap.
+    // comes after). Coming back: the audio is resumed and checked; a microphone the system took away needs a tap,
+    // and one it still keeps muted 3 s later is asked for again.
     onVisibility() {
       if (!this.on) return;
       if (document.visibilityState === 'hidden') { if (this.inSpeech) this.endSegment(); return; }
@@ -1227,13 +1385,29 @@
       if (this.ctx && this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
       if (this.remote && !this.worker) this.init();
       this.frames = 0; this.rebuilt = false; clearTimeout(this.watch); this.watch = setTimeout(() => this.check(), 2000);
+      this.checkMuted();
     },
-    // mic -> processor (kept running through a silent gain) -> 16 kHz frames
-    async connect(a) {
+    // (on screen, with the audio running, and the track still muted 3 s later: ask for a new one)
+    checkMuted() {
+      clearTimeout(this.muteTimer);
+      const tr = this.stream && this.stream.getAudioTracks()[0];
+      if (!tr || !tr.muted) return;
+      this.muteTimer = setTimeout(() => { const t = this.stream && this.stream.getAudioTracks()[0]; if (this.on && t === tr && t.muted && document.visibilityState === 'visible') this.newTrack(); }, 3000);
+    },
+    // mic -> processor (kept running through a silent gain) -> 16 kHz frames. False if the microphone was stopped (or
+    // replaced) meanwhile: nothing is connected then.
+    async connect(a, stream = this.stream) {
+      this.unhook(a); // (what the old microphone was connected to, except the audio engine it is connected to again)
       this.ctx = a;
       if (a.state !== 'running') { try { await a.resume(); } catch (e) { /* tried */ } }
-      a.onstatechange = () => { if (this.on && this.ctx === a && a.state !== 'running' && a.state !== 'closed') a.resume().catch(() => {}); };
-      this.src = a.createMediaStreamSource(this.stream);
+      if (!this.on || this.stream !== stream) return false;
+      a.onstatechange = () => {
+        if (this.ctx !== a || a.state === 'closed') return;
+        // (Safari: "interrupted" while the phone has the audio, e.g. a call; back to "running" when it is given back)
+        if (this.on) this.setPaused('ctx', a.state === 'interrupted');
+        if (this.on && a.state !== 'running') a.resume().catch(() => {});
+      };
+      this.src = a.createMediaStreamSource(stream);
       this.sink = a.createGain(); this.sink.gain.value = 0;
       // (the microphone runs at the device's rate, usually 48 kHz on iPhone, 44.1 or 48 kHz elsewhere, lower over
       // some Bluetooth headsets: it is converted to the 16 kHz the model was trained on. Above ~19 kHz, sound above
@@ -1254,11 +1428,13 @@
             const url = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
             await a.audioWorklet.addModule(url); URL.revokeObjectURL(url); a.__sabaqCap = true;
           }
+          if (!this.on || this.stream !== stream) return false; // (stopped while the capture code loaded)
           this.node = new AudioWorkletNode(a, 'sabaq-cap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
           this.node.port.onmessage = e => this.onAudio(e.data);
           this.capture = 'worklet';
         } catch (e) { this.node = null; }
       }
+      if (!this.on || this.stream !== stream || !this.src) return false;
       if (!this.node) {
         this.node = a.createScriptProcessor(4096, 1, 1); // (2048 drops audio on a busy slow phone)
         this.node.onaudioprocess = e => this.onAudio(e.inputBuffer.getChannelData(0));
@@ -1270,6 +1446,7 @@
       // (allowed without a tap while the microphone is in use).
       clearTimeout(this.watch);
       this.watch = setTimeout(() => this.check(), 2000);
+      return true;
     },
     async check() {
       if (!this.on) return;
@@ -1284,9 +1461,9 @@
       let fresh = null; try { fresh = new C(); } catch (e) { /* none */ }
       if (fresh) await this.connect(fresh);
     },
-    unhook() {
+    unhook(keep) {
       try { if (this.node) { this.node.onaudioprocess = null; if (this.node.port) this.node.port.onmessage = null; this.node.disconnect(); } if (this.src) this.src.disconnect(); if (this.sink) this.sink.disconnect(); } catch (e) { /* gone */ }
-      if (this.ctx && this.ctx !== actx) { const c = this.ctx; c.onstatechange = null; c.close().catch(() => {}); }
+      if (this.ctx && this.ctx !== actx && this.ctx !== keep && this.ctx.state !== 'closed') { const c = this.ctx; c.onstatechange = null; c.close().catch(() => {}); }
       this.src = this.node = this.sink = null;
     },
     // the mic button's ring follows the voice, so the reciter can see they are being heard
@@ -1303,10 +1480,11 @@
       tick();
     },
     stop() {
+      this.startId++; // (a start still waiting for the microphone is cancelled: it stops what it is given)
       if (this.inSpeech) this.endSegment();
       Rec.flush();
-      this.on = false;
-      clearTimeout(this.watch);
+      this.on = false; this.paused = false; this.pausedBy = { track: false, ctx: false };
+      clearTimeout(this.watch); clearTimeout(this.muteTimer);
       this.unhook();
       $('micBtn').dataset.hear = '0';
       if (this.stream) this.stream.getTracks().forEach(t => t.stop());
@@ -1814,8 +1992,8 @@
       }
       if (this.busy) return;
       const job = this.finals.shift() || this.partial;
+      if (!job) return; // (nothing to read: neither waiting is a job, and null === null must not read one)
       if (job === this.partial) { this.partial = null; this.partialWhole = !!job.whole; }
-      if (!job) return;
       this.busy = true; this.busyKind = job.kind;
       if (job.kind !== 'partial') { renderStatus(); if (this.remote) this.inflightF = job; }
       this.worker.postMessage({ type: 'run', id: job.id, kind: job.kind, seg: job.seg, audio: job.audio, windows: job.windows }, [job.audio.buffer]);

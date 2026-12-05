@@ -64,6 +64,28 @@ all 5 runs for now), and T6 at 300 ms.
 | `node tests/link-sess.cjs` mute (the phone pauses the microphone 2.5 s) | the status never said so (tracking carried on: 38/38) |
 | `node tests/net-proxy.cjs --selftest` | 12/12 |
 
-## After W1's app changes
+## After W1's app changes (2026-12-02 to 12-05)
 
-See the W1 commit message for the same measurements after part B.
+Against the test server with W1's server change (mu-law, ping): 8789 while it was being written, then 8788.
+
+| Check | Before | After W1 |
+|---|---|---|
+| phone-perf direct (4 runs) | 0.3 / 1.1 / 2.4 s | 0.2 / 0.7 / 2.0, 0.3 / 0.8 / 1.5, 0.2 / 0.8 / 2.3, 0.2 / 0.7 / 2.0 s |
+| phone-perf, +100 ms each way | 0.5 / 1.1 / 1.8 s | 0.4 / 1.1 / 2.1 s |
+| phone-perf, 200 kbps upload cap (2 runs) | 11.4 / 20.1 / 22.8 s, quarters 2.6 then 19.4 s, 48/60 | 0.4 / 1.9 / 2.4 and 0.4 / 1.5 / 2.4 s, quarters 1.0 then 0.5-0.6 s, 60/60 |
+| 60 kbps cap (even mu-law can't keep up) | | "Slow connection. Sabaq is catching up." 7 s after the link fell 2 s behind |
+| T1 first word to highlight | 2,236 ms | 2,295 ms; run alternately with the code before W1: 2,215 ms (see below) |
+| T3 / T4 / T5 | 3,059 / 9,753 / 9,753 ms | 3,057 / 9,757 / 9,292 ms |
+| T6 tap to microphone request, lookup stalled | 9,032 ms | 15-16 ms |
+| mic-race (20 sequences, 1.2 s microphone) | 8/20 | 20/20 (three seeds) |
+| link-sess stall | never told | "Reconnecting…" after 4.8 s (a server that answers pings); 8.3 s (an older one, then 8 s threshold, now 15 s) |
+| link-sess drop | 48/48 | 48/48 |
+| link-sess mute | never shown | "The phone paused the microphone…" at once, then 38/38 tracked |
+| yaseen clean-* and fix-now with ?ulaw=1 forced | | 7/7 twice |
+
+T1 samples, alternating new and old code against the same server: new 2383 2214 2382 2219 2295, old 2218 2210 2215
+2203 2286. The new code's samples fall at either ~2,215 or ~2,380 ms; the path from the first word to the highlight
+is unchanged by W1 (it adds a little bookkeeping per message), so the T1 budget stays at 2,300 ms.
+
+Gate after W1 (2026-12-05, 8788): engine 100/100, shared-opening 9/9, stress 5 false red flags / 205 of 223 caught /
+0 untracked, yaseen 11/11 (the file defines 11 sessions), qari 9/9, sessions 5/5, ws-sess 5/5.

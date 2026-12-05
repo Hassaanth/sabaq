@@ -11,14 +11,25 @@
   async function surah(s) {
     const key = s + '/' + (window.__simReciter || 7); if (timings[key]) return timings[key];
     const j = await fetch('https://api.qurancdn.com/api/qdc/audio/reciters/' + (window.__simReciter || 7) + '/audio_files?chapter=' + s + '&segments=true').then(r => r.json());
-    const f = j.audio_files[0], ayahs = {};
+    const f = j.audio_files[0], ayahs = {}, spans = {};
     // by word number (a reciter may repeat words: Alafasy says 18:2 words 7-8 twice): first start, last end
     for (const v of f.verse_timings) {
       const words = [];
       for (const x of v.segments) { if (x.length < 3) continue; const i = x[0] - 1; if (!words[i]) words[i] = [x[1], x[2]]; else words[i][1] = Math.max(words[i][1], x[2]); }
       ayahs[+v.verse_key.split(':')[1]] = words;
+      // (the ayah's own start and end: Quran.com's word timings have gaps for some reciters, e.g. Abdul Basit in 36:78,
+      // 36:79 and 36:81 (seen 2026-12-01); a whole ayah, or a range from its first word or to its last, still plays exactly)
+      spans[+v.verse_key.split(':')[1]] = [v.timestamp_from, v.timestamp_to];
     }
-    return (timings[key] = { url: f.audio_url, ayahs });
+    return (timings[key] = { url: f.audio_url, ayahs, spans });
+  }
+  // where words w1..w2 of ayah a start and end in the recitation (ms), or an error naming the word without a timing
+  function cut(t, s, a, w1, w2) {
+    const segs = t.ayahs[a], n = window.QURAN[s - 1].a[a - 1][0].split(' ').length;
+    const from = segs[w1 - 1] ? segs[w1 - 1][0] : w1 === 1 ? t.spans[a][0] : null;
+    const to = segs[w2 - 1] ? segs[w2 - 1][1] : w2 === n ? t.spans[a][1] : null;
+    if (from == null || to == null) throw new Error('no timing for ' + s + ':' + a + ' word ' + (from == null ? w1 : w2) + ' (reciter ' + (window.__simReciter || 7) + ')');
+    return [from, to];
   }
   function parse(it) {
     if (typeof it !== 'string') return it;
@@ -63,15 +74,16 @@
         while (performance.now() < end && !document.getElementById('statusText').textContent.includes(it.until)) await new Promise(r => setTimeout(r, 100));
         continue;
       }
-      const t = await surah(it.s), segs = t.ayahs[it.a];
-      const [w1, w2] = it.w || [1, segs.length];
+      const t = await surah(it.s);
+      const [w1, w2] = it.w || [1, window.QURAN[it.s - 1].a[it.a - 1][0].split(' ').length];
+      const [from, to] = cut(t, it.s, it.a, w1, w2);
       note('says ' + it.s + ':' + it.a + (it.w ? ' words ' + w1 + '-' + w2 : ''));
       // a person who skips or swaps a word still finishes the word before it: a short natural gap at a jump
-      const jump = lastEnd != null && Math.abs(segs[w1 - 1][0] - lastEnd) > 40;
-      await __play([...(jump ? [{ silence: 120 }] : []), { url: t.url, from: segs[w1 - 1][0], to: segs[w2 - 1][1], rate: it.rate || window.__simRate || 1 }]);
+      const jump = lastEnd != null && Math.abs(from - lastEnd) > 40;
+      await __play([...(jump ? [{ silence: 120 }] : []), { url: t.url, from, to, rate: it.rate || window.__simRate || 1 }]);
       const p = window.__played[window.__played.length - 1];
       said.push({ what: it.s + ':' + it.a + (it.w ? ':' + w1 + '-' + w2 : ''), at: toPerf(p.at), end: toPerf(p.end) });
-      lastEnd = segs[w2 - 1][1];
+      lastEnd = to;
     }
   }
   function marks() {

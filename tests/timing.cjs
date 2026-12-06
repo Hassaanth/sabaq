@@ -9,13 +9,15 @@ const { startProxy } = require('./net-proxy.cjs');
 
 // ms (median of the moments that came), and how many runs in 5 may miss the moment altogether. Each is the 2026-12-01
 // measurement (tests/BASELINE.md) rounded up to the next 100 ms, except T6, which W1 set: it was 9,032 ms.
-// T2 missed in all 5 runs on 2026-12-01 (a wrong word followed by a pause was not stopped within 12 s): W2 tightens it.
+// T2 missed in all 5 runs on 2026-12-01 (a wrong word followed by a pause was not stopped within 12 s).
+// T4 and T5 are W2's (were 9,753 ms each): a correction after a stray first word locks in as it is said, and a slip
+// followed by fluent reciting is stopped by the early word check. T5 also has a limit on its slowest run (max).
 const BUDGETS = {
   T1: { budget: 2300, what: 'first word said to the first highlight' },
   T2: { budget: 3000, misses: 5, what: 'wrong word, then a pause: end of the word to "Stopped"' },
   T3: { budget: 3100, what: '"Stopped" to the qari ("Listen to the qari")' },
-  T4: { budget: 9800, what: 'start of a carried-on correction to "Correct" (yaseen fix-now)' },
-  T5: { budget: 9800, what: 'wrong word with no pause: end of the word to "Stopped"' },
+  T4: { budget: 4000, what: 'start of a carried-on correction to "Correct" (yaseen fix-now)' },
+  T5: { budget: 4500, max: 6000, what: 'wrong word with no pause: end of the word to "Stopped"' },
   T6: { budget: 300, what: 'tap to the microphone request, server lookup stalled' },
 };
 
@@ -95,9 +97,10 @@ async function stalledStart(browser) {
     if (!want(k)) continue;
     // (the median of the moments that came; a moment that never came is a miss, allowed only as often as the budget says)
     const m = median(got[k]), miss = got[k].filter(x => x == null).length, allowed = (b.misses || 0) / 5;
-    const pass = got[k].length > 0 && miss / got[k].length <= allowed + 1e-9 && (m == null ? allowed >= 1 : m <= b.budget);
+    const top = Math.max(...got[k].filter(x => x != null));
+    const pass = got[k].length > 0 && miss / got[k].length <= allowed + 1e-9 && (m == null ? allowed >= 1 : m <= b.budget) && (!b.max || m == null || top <= b.max);
     ok = ok && pass; out[k] = m; if (miss) out[k + 'missed'] = miss + '/' + got[k].length;
-    console.log((pass ? 'PASS ' : 'FAIL ') + k + '  median ' + (m == null ? '-' : m + ' ms') + '  budget ' + b.budget + ' ms' + (b.misses ? ', ' + b.misses + ' in 5 may miss' : '') + '  (' + b.what + ')  samples ' + got[k].map(x => (x == null ? 'x' : x)).join(' '));
+    console.log((pass ? 'PASS ' : 'FAIL ') + k + '  median ' + (m == null ? '-' : m + ' ms') + '  budget ' + b.budget + ' ms' + (b.max ? ', slowest at most ' + b.max + ' ms' : '') + (b.misses ? ', ' + b.misses + ' in 5 may miss' : '') + '  (' + b.what + ')  samples ' + got[k].map(x => (x == null ? 'x' : x)).join(' '));
   }
   console.log(JSON.stringify(out));
   process.exit(ok ? 0 : 1);

@@ -121,6 +121,8 @@
   // word check (see judgeNow): the correct words fit within SCORE_FIT of the model's own reading: no mistake;
   // they miss by SCORE_SLIP or more: a mistake
   const SCORE_FIT = 4, SCORE_SLIP = 12;
+  // (?early=0: no early word check on a phrase still being recited (see ModelMic.live), for comparisons)
+  const EARLY = !/[?&]early=0/.test(location.search);
   // frame-by-frame following: trusted while the expected words fit the phrase's audio within this
   const TRACK_EXCESS = 20;
   const FAST_WPS = 1.3;
@@ -1140,7 +1142,7 @@
     worker: null, ready: false, failed: false, files: {}, stream: null, src: null, node: null, sink: null,
     on: false, seg: 0, inSpeech: false, suspectAt: -1, inflightF: null, retries: 0, buf: [], len: 0, pre: [], preLen: 0, run: 0, silence: 0,
     floor: 0.004, busy: false, finals: [], partial: null, lastPartial: 0, rs: null, frame: [], frameLen: 0, ms: [],
-    busyKind: '', slowCached: false, chunkCached: 7, busyP: false, unsent: [], unsentLen: 0, streamSeg: -1, inflightP: 0, srvStream: 0, lastLive: { seg: -1, len: 0 }, judging: null, busyF: false, lanes: 1, pendingFinal: new Set(), cutNow: false, cutAt: 0, cutMid: new Set(), costA: 1000, perSec: [], agree: { seg: -1, prev: [], done: 0, locked: [] }, judgedSeg: 0, threads: 1, chain: Promise.resolve(), audioOf: new Map(), verifyWait: null, frames: 0, level: 0, recent: [], voicedN: 0, ctx: null, nonzero: false, watch: 0, rebuilt: false,
+    busyKind: '', slowCached: false, chunkCached: 7, busyP: false, unsent: [], unsentLen: 0, streamSeg: -1, inflightP: 0, srvStream: 0, lastLive: { seg: -1, len: 0 }, judging: null, busyF: false, lanes: 1, pendingFinal: new Set(), cutNow: false, earlyWait: null, costA: 1000, perSec: [], agree: { seg: -1, prev: [], done: 0, locked: [] }, judgedSeg: 0, threads: 1, chain: Promise.resolve(), audioOf: new Map(), verifyWait: null, frames: 0, level: 0, recent: [], voicedN: 0, ctx: null, nonzero: false, watch: 0, rebuilt: false,
     startId: 0, finding: 0, paused: false, pausedBy: { track: false, ctx: false }, lagging: false, lostAt: 0, lookedUp: false,
 
     loadPct() {
@@ -1183,6 +1185,7 @@
       this.worker = null; this.ready = false; this.busy = false; this.busyKind = ''; this.busyP = this.busyF = false; this.inflightP = 0; this.lagging = false;
       this.streamSeg = -1; this.unsent = []; this.unsentLen = 0; this.lastLive = { seg: -1, len: 0 };
       if (this.verifyWait) { const w = this.verifyWait; this.verifyWait = null; w.f(null); }
+      if (this.earlyWait) { const w = this.earlyWait; this.earlyWait = null; w.f(null); }
       this.finals = this.finals.filter(j => j.seg >= 0); // (a check nobody waits for any more must not be sent later)
       if (this.inflightF && this.inflightF.seg >= 0) this.finals.unshift(this.inflightF);
       this.inflightF = null;
@@ -1276,15 +1279,17 @@
         if (m.kind === 'final') this.chain = this.chain.then(() => this.judge(m.text, m.seg)).catch(() => {});
         // (a check's answer goes only to the check that asked: one given up on (timed out) is ignored when it comes)
         else if (m.kind === 'verify' || m.kind === 'verifyc' || m.kind === 'score') {
-          const w = this.verifyWait;
-          if (w && (m.id == null || m.id === w.id)) { this.verifyWait = null; w.f(m.kind === 'score' ? (m.error ? null : m.costs) : m.text); }
+          // (the early word check on a phrase still being recited has its own slot: it never takes a phrase's answer)
+          const ew = this.earlyWait, w = this.verifyWait;
+          if (ew && m.id != null && m.id === ew.id) { this.earlyWait = null; ew.f(m.error ? null : m.costs); }
+          else if (w && (m.id == null || m.id === w.id)) { this.verifyWait = null; w.f(m.kind === 'score' ? (m.error ? null : m.costs) : m.text); }
         }
         else {
           const whole = m.whole != null ? !!m.whole : this.partialWhole, gap = m.gap;
           // (two lanes: the earlier phrase may not be judged yet, or is being double-checked; its words come
           // first, so this one only moves the highlight for now, at once, and locks nothing in)
           if ([...this.pendingFinal].some(x => x < m.seg) || (this.judging != null && this.judging < m.seg)) { if (!m.skip) this.peek(m.text, m.seg, whole, gap); }
-          else this.chain = this.chain.then(() => { this.live(m.text, m.seg, whole, gap, m.skip); if (d) { d.align = performance.now() - d.rx; Diag.pending = d; render(false); } }).catch(() => {});
+          else this.chain = this.chain.then(() => { this.live(m.text, m.seg, whole, gap, m.skip, m.len); if (d) { d.align = performance.now() - d.rx; Diag.pending = d; render(false); } }).catch(() => {});
         }
         this.updateSpeed(); this.showSpeed();
         this.pump();
@@ -1581,10 +1586,10 @@
       // short pause between words (160 ms, longer than the stops inside a word), after 14 s at a 100 ms
       // pause (never inside a fading word ending), and at 25 s regardless.
       // (an early cut waits for the next short gap between words: cutting inside a word garbles it, and both
-      // readings would then hear the same garble; after 1.5 s it cuts anyway and the word at the cut is not judged)
-      const cutGap = this.cutNow && this.silence >= 160, cutLate = false;
-      if (cutGap || cutLate || (this.len >= 16000 * this.chunkSecs() && this.silence >= (this.streaming() ? 300 : 160)) || (this.len >= 16000 * 14 && this.silence >= 100) || this.len >= 16000 * 25) {
-        if (cutLate && !cutGap) this.cutMid.add(this.seg);
+      // readings would then hear the same garble. It never cuts without a gap: a word split by the cut was taken for a
+      // mistake. A reciter who carries on with no gap is stopped by the early word check instead (see live))
+      const cutGap = this.cutNow && this.silence >= 160;
+      if (cutGap || (this.len >= 16000 * this.chunkSecs() && this.silence >= (this.streaming() ? 300 : 160)) || (this.len >= 16000 * 14 && this.silence >= 100) || this.len >= 16000 * 25) {
         this.cutNow = false;
         this.endSegment(); this.inSpeech = true; this.seg++; this.silence = 0; this.lastPartial = performance.now(); this.lastPartialLen = 0;
         this.streamSeg = this.streaming() ? this.seg : -1;
@@ -1630,7 +1635,8 @@
     // garbled word, so their agreeing proves nothing). The rest is shown as a preview.
     // skip: the reading covers only the end of a long phrase (the server reads its last 6 s): it is placed where it
     // joins the words already locked in (at least two of them found in it), or not used
-    live(text, seg, whole, gap, skip) {
+    // len: how much of the phrase's audio the reading heard (samples), for the early word check
+    live(text, seg, whole, gap, skip, len) {
       if (seg <= this.judgedSeg) return;
       const all = E.tokenize(text), tail = whole ? null : all[all.length - 1] || null;
       let words = whole ? all : all.slice(0, -1);
@@ -1679,6 +1685,30 @@
         if (window.__asrLog) window.__asrLog.push({ kind: 'live', seg, at: performance.now(), text: '  fed [' + fresh.join(' ') + '] -> c=' + T.c + ' events ' + T.events.map(e => e.type + '@' + e.pos + (e.to != null ? '->' + e.to : '')).join(',') }); // dev-only
         handleEvents();
       }
+      // Stopped, and the live readings of the try begin with a stray short word ("لن يخلق مثلهم ...": the end of the
+      // stop sound, a breath): nothing locked in, so "Correct" waited for the end of the phrase while the highlight
+      // moved on. Without up to 2 strays of at most 3 letters, the try begins with the stopped word and goes on with
+      // the right next word (heard in full, or the word being said now): when two live readings in a row show that,
+      // the words lock in (the strays as heard; only the try is fed). A one-word try ("يخلق" alone) is judged as before.
+      let fixAt = -1;
+      if (n === start && T.strict && T.stopped >= 0 && T.stopped + 1 < M.N && seg === this.seg) {
+        const p = T.stopped, rest = words.slice(start), same = (a, b) => !!a && (a === b || E.sim(a, b) >= 0.84);
+        for (let d = 1; d <= 2 && d < rest.length && rest[d - 1].length <= 3; d++) {
+          const kept = rest.slice(d);
+          if (!same(kept[0], M.keys[p]) || !same(kept.length > 1 ? kept[1] : tail, M.keys[p + 1])) continue;
+          const ok = cleanFeed(kept);
+          if (ok <= 0) continue;
+          fixAt = p;
+          if (A.fixAt === p) {
+            const fresh = kept.slice(0, ok); A.locked.push(...rest.slice(0, d), ...fresh); A.done = A.locked.length; P = null; n = start + d + ok; fixAt = -1;
+            T.feed(fresh);
+            if (window.__asrLog) window.__asrLog.push({ kind: 'live', seg, at: performance.now(), text: '  try after ' + d + ' stray word(s) [' + rest.slice(0, d).join(' ') + ']: fed [' + fresh.join(' ') + '] -> c=' + T.c + ' events ' + T.events.map(e => e.type + '@' + e.pos).join(',') }); // dev-only
+            handleEvents();
+          }
+          break;
+        }
+      }
+      A.fixAt = fixAt;
       // A mistake shown by a live reading (and confirmed by the words after it): don't wait for the reciter to
       // pause; end the phrase now, so its final reading and double-check (and the stop) come at once. The
       // double-check still decides: a garble in one reading never stops anyone.
@@ -1688,7 +1718,7 @@
         let at = stopAt(rest);
         // (a word split in two right after the mistake, e.g. بمصابيح heard as "ذب مصابيح", hides it: allow one stray word)
         for (let i = 1; i <= 2 && at < 0 && rest.length >= 3; i++) at = stopAt(rest.filter((_, k) => k !== i));
-        if (at >= 0 && A.cutFor !== at) { A.cutFor = at; this.cutNow = true; this.cutAt = performance.now(); }
+        if (at >= 0 && A.cutFor !== at) { A.cutFor = at; this.cutNow = true; }
         if (window.__asrLog) window.__asrLog.push({ kind: 'live', seg, at: performance.now(), text: '  suspect ' + (at >= 0 ? M.disp[at] : '-') + ' (before: ' + (A.suspect >= 0 ? M.disp[A.suspect] : '-') + ') rest=[' + rest.join(' ') + ']' + (this.cutNow ? ' CUT' : '') }); // dev-only
         A.suspect = at;
         // Gone off into another surah: three or more words in a row that are found there, and not here. That is not
@@ -1703,10 +1733,54 @@
           handleEvents(); render();
           return;
         }
+        // A slip followed by fluent reciting has no gap to cut at, and was stopped only at the reciter's next pause (9 s
+        // later). When the same suspect has shown in 3 live readings in a row, over 480 ms at least (evidence that
+        // persists, Tilawa's rule), and the stop is decided without the reading's last word (the reciter has passed the
+        // word), one word check is sent for it on the phrase's audio so far. Only a 'slip' (the evidence the end of the
+        // phrase accepts too), with the newest reading still showing that suspect, stops the reciter now (earlyCheck).
+        const now = performance.now();
+        A.sus = at < 0 ? null : A.sus && A.sus.at === at ? { at, n: A.sus.n + 1, t0: A.sus.t0 } : { at, n: 1, t0: now };
+        A.rest = rest;
+        if (EARLY && A.sus && A.sus.n >= 3 && now - A.sus.t0 >= 480 && A.earlyFor !== at && !veer && T.stopped < 0 && this.remote && this.canScore
+          && !this.lagging && !(this.worker && this.worker.behind && this.worker.behind() >= SLOW_SECS) && stopAt(rest.slice(0, -1)) === at
+          // (not for a near word, "Not quite right" (يحيي for يحييها): the model's usual garble, and a reciter's accent;
+          // Shatri's correct يحييها was stopped early in 2 runs of 3. A near word waits for the end of the phrase)
+          && (() => { const C = T.clone(); C.feed(rest); const st = C.events.find(e => e.type === 'stop' && e.pos === at); return !!st && st.state !== CLOSE; })()) {
+          A.earlyFor = at;
+          this.earlyCheck(A, seg, at, words.slice(), this.join().subarray(0, len > 0 && len <= this.len ? len : this.len)).catch(() => {});
+        }
         if (this.suspectAt !== at) { this.suspectAt = at; render(false); }
-      }
+      } else { A.sus = null; A.rest = null; }
       if (seg === this.seg && this.inSpeech && (words.length > n || tail)) preview(words.slice(n).join(' '), true, tail);
       else { P = null; render(); }
+    },
+    // The early word check (see live): the phrase so far, judged as judgeNow judges a phrase's end. On a 'slip', if the
+    // reciter is still in that phrase and its newest live reading still shows the suspect, its words up to those that
+    // decide the stop lock in and are fed, as the veer rule does (the stop comes now; the final reading then judges only
+    // the words after them). 'Fits' or 'unsure' changes nothing: the end of the phrase decides, as before.
+    // (the audio ends inside a word being said, where the model, without what follows, is unsure of every letter: the
+    // correct words could line up there almost for free, and the check said 'unsure' to a clear slip in 5 of 6 tries.
+    // A fluent reciter leaves no 100 ms gap to wait for (none in 4 s), so 0.3 s of the room's own quiet (the end of the
+    // phrase before, which ended in a pause) ends the audio: digital silence would change how the model hears it all.
+    // And only the audio the reading heard is checked: what came since is the start of a word, which can look like
+    // the right one (الخ... of الخلاق after a slip on يخلق gave 'unsure' in 3 of 4))
+    async earlyCheck(A, seg, at, heard, audio) {
+      const prev = this.audioOf.get(seg - 1), padded = new Float32Array(audio.length + 4800); padded.set(audio, 0);
+      if (prev && prev.length >= 4800) padded.set(prev.subarray(prev.length - 4800), audio.length);
+      const wc = await this.wordCheck(at, padded, prev, heard, 'earlyWait');
+      const go = !!wc && wc.decided === 'slip' && this.agree === A && A.sus && A.sus.at === at && A.rest && A.rest.length > 0
+        && seg === this.seg && this.inSpeech && seg > this.judgedSeg && T.strict && T.stopped < 0;
+      if (window.__asrLog) window.__asrLog.push({ kind: 'live', seg, at: performance.now(), text: '  early word check at ' + M.disp[at] + ': ' + (wc ? 'fit ' + wc.fit + ' slip ' + wc.slip + ' -> ' + wc.decided + ' (' + wc.ms + ' ms)' : 'no answer') + (go ? ': stopped on [' + A.rest.join(' ') + ']' : '') }); // dev-only
+      if (wc) report('check', { word: M.disp[at], at: where(at), fit: wc.fit, slip: wc.slip, decided: wc.decided, ms: wc.ms, early: true, wps: +wordsPerSec().toFixed(2) });
+      if (!go) return;
+      // (only the words that decide the stop lock in: the end of a live reading can be garbled ("امره مثلهم بس بسم الله
+      // الرحمن" was seen), and the phrase's final reading then judges what was said after them, as words on their way)
+      const stopsAt = ws => { const C = T.clone(); C.feed(ws); return C.events.some(e => e.type === 'stop' && e.pos === at); };
+      let k = 1; while (k < A.rest.length && !stopsAt(A.rest.slice(0, k))) k++;
+      const rest = A.rest.slice(0, k);
+      A.locked.push(...rest); A.done = A.locked.length; A.rest = null; A.sus = null; this.cutNow = false; this.suspectAt = -1; P = null;
+      T.feed(rest);
+      handleEvents(); render();
     },
     // A live reading shown without locking anything in (an earlier phrase is still being judged)
     peek(text, seg, whole, gap) {
@@ -1753,6 +1827,25 @@
     // the same audio is transcribed again, shifted by half a second of silence. The small model sometimes
     // garbles a word once (تفاوت -> "تفاق"); a real slip (الجنوب) is heard the same way both times.
     // Only when both readings show the mistake does Sabaq stop.
+    // The word check at word p (see judgeNow), on a phrase's audio (prev: the phrase before, for context), heard: the
+    // words a reading made of it. Null if the server gave no answer.
+    // (runs of 3 with the word, to say it fits; both runs of 2 missing, to say it is a slip. A phrase of only one
+    // or two words (a reciter who pauses after بلى) has no neighbours to check: there the word alone decides. In a
+    // longer phrase the word alone could fit by chance somewhere else (يخلق in "خلق السماوات"), so it is not used)
+    async wordCheck(p, audio, prev, heard, slot) {
+      const R = [[p - 2, p], [p - 1, p + 1], [p - 1, p], [p, p + 1], [p, p]].map(([a, b]) => [Math.max(0, a), Math.min(M.N - 1, b)]);
+      const t0 = performance.now();
+      const costs = await this.verify(audio, prev ? prev.subarray(Math.max(0, prev.length - 24000)) : null, 'score', R.map(([a, b]) => M.keys.slice(a, b + 1)), slot);
+      if (!costs || costs.length !== 5) return null;
+      const short = heard.length <= 2;
+      const fit = Math.min(costs[0], costs[1], short ? costs[4] : Infinity), slip = Math.min(costs[2], costs[3], short ? costs[4] : Infinity), ms = Math.round(performance.now() - t0);
+      // (a slip only where this phrase's reading heard a neighbour of the word: then the word belongs in this audio.
+      // Otherwise it may have been said in an earlier phrase (a cough between, a long madd): the checks after it in
+      // judgeNow, which can go back to earlier phrases, decide)
+      const near = x => x >= 0 && x < M.N && heard.some(w => E.sim(w, M.keys[x]) >= 0.84);
+      const anchored = short || near(p - 1) || near(p + 1);
+      return { costs, R, fit, slip, ms, decided: fit <= SCORE_FIT ? 'fits' : slip >= SCORE_SLIP && anchored ? 'slip' : 'unsure' };
+    },
     async judge(text, seg) {
       this.judging = seg;
       this.snapCur = null;
@@ -1762,8 +1855,6 @@
     async judgeNow(text, seg) {
       this.judgedSeg = Math.max(this.judgedSeg, seg);
       this.pendingFinal.delete(seg);
-      const midCut = this.cutMid.delete(seg);
-      if (midCut) text = E.tokenize(text).slice(0, -1).join(' ');
       const full = E.tokenize(text);
       text = this.unlocked(text, seg);
       this.judgingText = text;
@@ -1799,21 +1890,9 @@
       // (measured on 1076 words by 4 qaris: correct words fit within 4 in 99.5%; a wrong, skipped or near-miss word
       // misses by 12 or more in 95-100%; see server/ctc-score.js)
       if (this.remote && this.canScore && audioSeg && st1.pos >= 0 && st1.pos < M.N) {
-        // (runs of 3 with the word, to say it fits; both runs of 2 missing, to say it is a slip. A phrase of only one
-        // or two words (a reciter who pauses after بلى) has no neighbours to check: there the word alone decides. In a
-        // longer phrase the word alone could fit by chance somewhere else (يخلق in "خلق السماوات"), so it is not used)
-        const p = st1.pos, R = [[p - 2, p], [p - 1, p + 1], [p - 1, p], [p, p + 1], [p, p]].map(([a, b]) => [Math.max(0, a), Math.min(M.N - 1, b)]);
-        const t0 = performance.now();
-        const costs = await this.verify(audioSeg, prev ? prev.subarray(Math.max(0, prev.length - 24000)) : null, 'score', R.map(([a, b]) => M.keys.slice(a, b + 1)));
-        if (costs && costs.length === 5) {
-          const short = full.length <= 2;
-          const fit = Math.min(costs[0], costs[1], short ? costs[4] : Infinity), slip = Math.min(costs[2], costs[3], short ? costs[4] : Infinity), ms = Math.round(performance.now() - t0);
-          // (a slip only where this phrase's reading heard a neighbour of the word: then the word belongs in this audio.
-          // Otherwise it may have been said in an earlier phrase (a cough between, a long madd): the checks below,
-          // which can go back to earlier phrases, decide)
-          const near = x => x >= 0 && x < M.N && full.some(w => E.sim(w, M.keys[x]) >= 0.84);
-          const anchored = short || near(p - 1) || near(p + 1);
-          const decided = fit <= SCORE_FIT ? 'fits' : slip >= SCORE_SLIP && anchored ? 'slip' : 'unsure';
+        const p = st1.pos, wc = await this.wordCheck(p, audioSeg, prev, full);
+        if (wc) {
+          const { costs, R, fit, slip, decided, ms } = wc;
           if (window.__asrLog) window.__asrLog.push({ kind: 'judge', seg, at: performance.now(), text: 'word check at ' + M.disp[p] + ': fit ' + fit + ' slip ' + slip + ' -> ' + decided + ' (' + ms + ' ms)' }); // dev-only
           report('check', { word: M.disp[p], at: where(p), fit, slip, decided, ms, wps: +wordsPerSec().toFixed(2) });
           if (decided === 'slip') {
@@ -1882,7 +1961,6 @@
         const pp = this.audioOf.get((S.from != null ? S.from : S.seg) - 1);
         const alt2 = await read2(both, pp ? pp.subarray(Math.max(0, pp.length - 24000)) : null);
         let w2 = E.tokenize(alt2 || '');
-        if (midCut) w2 = w2.slice(0, -1);
         // (that reading also has the words already tracked before the previous phrase's judged part, and maybe the
         // context's: it is cut after the Quran's own words just before that point)
         let at = alignAfter(w2, M.keys.slice(Math.max(0, S.T.c - 3), S.T.c), true);
@@ -1905,7 +1983,6 @@
         const alt = await read2(audioSeg, ctxAudio);
         // drop the words of that context: the second reading starts where this phrase's first word is found
         let altW = alt ? E.tokenize(alt) : [];
-        if (midCut) altW = altW.slice(0, -1);
         if (prev && full.length) { const i = altW.indexOf(full[0]); if (i > 0 && i <= 6) altW = altW.slice(i); }
         altRest = altW.length ? this.unlocked(altW.join(' '), seg, !!prev) : '';
       }
@@ -1955,7 +2032,8 @@
       commit(merged, true, true);
       if (!P) { clearTimeout(idleTimer); T.flush(); handleEvents(); render(); }
     },
-    verify(audioSeg, before, kind = 'verify', windows) {
+    // (slot 'earlyWait': the early word check (see live), which may run while a phrase's own check waits)
+    verify(audioSeg, before, kind = 'verify', windows, slot = 'verifyWait') {
       return new Promise(res => {
         // (Whisper gets half a second of silence in front when there is no context; the word check gets the audio as
         // it is: the fast model never hears digital silence, and its scores were measured on plain recitation)
@@ -1964,9 +2042,9 @@
         if (before) pad.set(before, 0);
         pad.set(audioSeg, lead);
         const id = this.jobId = (this.jobId || 0) + 1;
-        const timer = setTimeout(() => { if (this.verifyWait && this.verifyWait.id === id) this.verifyWait = null; this.finals = this.finals.filter(j => j.id !== id); res(null); }, 25000);
+        const timer = setTimeout(() => { if (this[slot] && this[slot].id === id) this[slot] = null; this.finals = this.finals.filter(j => j.id !== id); res(null); }, slot === 'earlyWait' ? 5000 : 25000);
         const done = t => { clearTimeout(timer); res(t); };
-        this.verifyWait = { id, f: done };
+        this[slot] = { id, f: done };
         this.finals.unshift({ kind, seg: -1, id, audio: pad, windows }); // before any later phrase
         this.pump();
       });

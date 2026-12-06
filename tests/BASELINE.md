@@ -89,3 +89,21 @@ is unchanged by W1 (it adds a little bookkeeping per message), so the T1 budget 
 
 Gate after W1 (2026-12-05, 8788): engine 100/100, shared-opening 9/9, stress 5 false red flags / 205 of 223 caught /
 0 untracked, yaseen 11/11 (the file defines 11 sessions), qari 9/9, sessions 5/5, ws-sess 5/5.
+
+## After W2 (2026-12-05, 8788)
+
+| Check | Before | After W2 |
+|---|---|---|
+| T2 wrong word, then a pause | never (x x x x x) | never (x x x): unchanged, a pause is still judged at the end of the phrase |
+| T4 carried-on correction to "Correct" | 9,757 ms | 2,333 ms (2341 2333 2314) |
+| T5 wrong word with no pause to "Stopped" | 9,292 ms | 4,396 ms, slowest 4,405 (4405 4396 3371) |
+| phone-perf direct | 0.2 / 0.7 / 2.0 s | 0.2 / 0.8 / 1.9 s |
+| sessions.cjs fast22 | passes | passes |
+| replay-rec.cjs, stops with ?early=0 / with the early check | | mwsbhs3gyrya 0/0, mwtreoyk54d7 2/2, mwx1nuaixwqm 1/1, mwx1p4zvy7jf 7/8, rerun 7/7 |
+
+mwx1p4zvy7jf (221 s of the owner reciting al-Insaan) is noisy from run to run with either setting: 6, 8, 7 and 7 stops
+with ?early=0 in four runs, 7, 8, 8 and 7 with the early check (the first two with an earlier version of it). In the runs with the speech log, the early check said
+'slip' once, at مِن (76:5), a word the run with ?early=0 also stopped at; every other early check said 'fits' or 'unsure'.
+
+Gate after W2: engine 100/100, shared-opening 9/9, stress 5 false red flags / 205 of 223 caught / 0 untracked (engine.js is untouched), yaseen 16/16 (the 11 old
+sessions and 5 new; each new one passed 3 runs in a row), qari 9/9, sessions 6/6 with fast22, ws-sess 5/5.

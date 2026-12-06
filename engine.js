@@ -75,6 +75,8 @@
     if (va.length >= 2 && va === vb) return true;
     if (a.length >= 3 && collapse(a) === collapse(b)) return true; // شييا / شيا
     if (b.length >= 2 && b.endsWith('ن') && va.length >= 1 && va === vow(b.slice(0, -1))) return true;
+    // a ta marbuta stopped on is a soft ه, which the recogniser often drops after a long madd (الحاق for الحاقه)
+    if (a.length >= 3 && b.endsWith('ه') && a === b.slice(0, -1)) return true;
     return false;
   };
   const simCache = new Map();
@@ -307,6 +309,11 @@
       this.attempts = 0;      // wrong attempts at the stopped word
       this.noRewindBefore = 0; // words before this index in q have already been re-read once after locating
       this.journal = [];      // recent marks, with what each word was before (to undo a move between alike ayahs)
+      this.overruled = new Set(); // words the reciter said were right ("I said it right"): they count as recited
+      // What the reciter said was right before, remembered by the app: position -> Set of what was heard there
+      // (normalised, no spaces). The same word heard the same way again is "not clearly heard", never a stop.
+      this.trust = null;
+      this.recalled = new Set(); // words let through that way (shown amber, counted in the summary)
     }
     clone() {
       const t = new Tracker.__Shell();
@@ -315,6 +322,7 @@
       t.events = []; t.stats = Object.assign({}, this.stats); t.sawBismillah = this.sawBismillah;
       t.strict = this.strict; t.stopped = this.stopped; t.fixed = new Set(this.fixed); t.flagged = new Set(this.flagged);
       t.heardCount = this.heardCount; t.stopHeard = this.stopHeard; t.stopWord = this.stopWord; t.attempts = this.attempts; t.noRewindBefore = this.noRewindBefore; t.letContinue = this.letContinue; t.hint = this.hint; t.stopQ = this.stopQ; t.journal = this.journal.slice();
+      t.overruled = new Set(this.overruled); t.trust = this.trust; t.recalled = new Set(this.recalled);
       return t;
     }
     setPosition(p) { this.c = p; this.lost = []; this.q = this.q.slice(this.qi); this.qi = 0; this.stopped = -1; this.noRewindBefore = 0; }
@@ -325,11 +333,24 @@
       this.stopped = -1; this.c = p + 1; this.qi = this.q.length; this.lost.length = 0;
       this.events.push({ type: 'moveOn', pos: p });
     }
+    /* The reciter says word p was right ("I said it right"): it counts as recited, and is no longer a mistake to
+       review. Stopped at p: the stop is over, and the reciter is followed from the next word. */
+    overrule(p) {
+      if (p < 0 || p >= this.m.N) return;
+      this.state[p] = CORRECT; this.heard.delete(p); this.flagged.delete(p); this.fixed.delete(p); this.recalled.delete(p);
+      this.overruled.add(p);
+      const released = this.stopped === p;
+      if (released) {
+        this.stopped = -1; this.attempts = 0; this.letContinue = false;
+        this.c = p + 1; this.qi = this.q.length; this.lost.length = 0;
+      }
+      this.events.push({ type: 'overruled', pos: p, released });
+    }
     unlock() { this.c = -1; this.lost = []; }
     reset() {
       this.state.fill(0); this.heard.clear(); this.q = []; this.qi = 0; this.lost = [];
       this.events = []; this.stats = { restarts: 0, selfCorrected: 0, fillers: 0, extras: 0 };
-      this.stopped = -1; this.fixed.clear(); this.flagged.clear(); this.journal = [];
+      this.stopped = -1; this.fixed.clear(); this.flagged.clear(); this.journal = []; this.overruled.clear(); this.recalled.clear();
     }
     feed(words) {
       for (const w of words) { const n = norm(w); if (n && !this.m.hesitation.has(n)) { this.q.push(n); this.heardCount++; } }
@@ -527,6 +548,7 @@
           if (d.blend) { this._accept(c, d, r); return true; }
           // A spelling-only difference is recogniser noise. A changed consonant (الجنوب for الجنود) is a slip.
           const st = spellingOnly(q.slice(r, r + d.nr).join(''), m.keys.slice(c, c + d.nt).join('')) ? CORRECT : CLOSE;
+          if (st === CLOSE && this._recall(c, heardAt(r, d.nr))) { this.c = c + d.nt; this.qi = r + d.nr; this.lost.length = 0; return true; }
           for (let k = 0; k < d.nt; k++) this._mark(c + k, st, heardAt(r, d.nr));
           if (this.strict && this.state[c] === CLOSE) { if (this._stop(c, true)) return 'stop'; this.qi = r + d.nr; return true; }
           this.c = c + d.nt; this.qi = r + d.nr; this.lost.length = 0;
@@ -540,6 +562,7 @@
             const isTry = d.s >= 0.5 || (sw && (h === sw || sim(h, sw) >= 0.8));
             if (!isTry) { this.qi = r + 1; return true; }
           }
+          if (this._recall(c, heardAt(r, 1))) { this.c = c + 1; this.qi = r + 1; this.lost.length = 0; return true; }
           this._mark(c, d.s >= NEAR ? CLOSE : WRONG, heardAt(r, 1));
           if (this.strict && (this.state[c] === WRONG || this.state[c] === CLOSE)) { if (this._stop(c, true)) return 'stop'; this.qi = r + 1; return true; }
           this.c = c + 1; this.qi = r + 1; this.lost.length = 0;
@@ -557,6 +580,8 @@
         }
         case 'fwd': {
           const stopAt = this._judgeGap(c, best.p, r);
+          // (one word passed over, heard as when the reciter said it was right before: no stop, see _recall)
+          if (stopAt === c && best.p === c + 1 && this._recall(c, this.heard.get(c))) { this._accept(best.p, best.mm, r); return true; }
           if (stopAt >= 0) { if (this._stop(stopAt, this._gapAttempt)) return 'stop'; return true; }
           this._accept(best.p, best.mm, r);
           return true;
@@ -682,6 +707,17 @@
       for (let i = 0; i < k; i++) this._mark(best + i, CORRECT);
       this.c = best + k; this.lost.length = 0;
       this.events.push({ type: 'relocated', pos: best, from: s, opening: true });
+      return true;
+    }
+    // Word c heard as `heard`, exactly as when the reciter said it was right before (this.trust): marked "not clearly
+    // heard" (no stop, no mistake) and noted in this.recalled. Only the identical heard text at the same word, and
+    // never at the word the reciter is stopped on.
+    _recall(c, heard) {
+      if (!this.trust || !heard || this.stopped === c) return false;
+      const s = this.trust.get(c);
+      if (!s || !s.has(heard.replace(/ /g, ''))) return false;
+      this._mark(c, UNCLEAR, heard);
+      if (this.state[c] === UNCLEAR) { this.recalled.add(c); this.events.push({ type: 'recalled', pos: c, heard }); }
       return true;
     }
     _stop(p, attempt) {

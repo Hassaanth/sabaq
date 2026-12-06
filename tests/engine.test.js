@@ -582,6 +582,37 @@ console.log('Stress: noisy recitation of all of Al-Baqarah');
   check('...and simply going on with the next surah is unchanged', k.c === M.surahs[113].start && !k.events.some(e => e.type === 'stop' || e.type === 'relocated'), { c: k.c - M.surahs[113].start });
 }
 
+console.log('"I said it right" (overrule)');
+{
+  // Yaseen 36:81: أمره heard for يخلق (word 9): stopped there
+  const w = words(36, 81, 81), p = M.pos(36, 81) + 8, wrong = [...w.slice(0, 8), 'امره', w[9]];
+  const t = teacher(36, 81); live(t, wrong); t.flush();
+  check('setup: stopped at يخلق', t.stopped === p, { stopped: t.stopped, p });
+  t.overrule(p);
+  check('overrule while stopped releases the stop, cursor on the next word', t.stopped === -1 && t.c === p + 1 && t.state[p] === CORRECT && !t.heard.has(p) && !t.flagged.has(p) && t.overruled.has(p) && t.events.some(e => e.type === 'overruled' && e.pos === p && e.released), { stopped: t.stopped, c: t.c - p });
+  const n0 = t.events.length;
+  live(t, [...w.slice(9), ...words(36, 82, 82)]); t.flush();
+  const s = t.summary(M.pos(36, 81), M.pos(36, 83));
+  check('...and the next words are tracked, with no mistake', t.c === M.pos(36, 83) && s.wrong + s.missed === 0 && s.pending === 0 && !t.events.slice(n0).some(e => e.type === 'stop'), { s, c: t.c - M.pos(36, 83) });
+  check('an overruled word is CORRECT in the summary', s.correct === (M.pos(36, 83) - M.pos(36, 81)), s);
+  check('clone() copies the overruled set', t.clone().overruled.has(p));
+}
+{
+  const w = words(36, 81, 81), p = M.pos(36, 81) + 8;
+  const t = teacher(36, 81); live(t, [...w.slice(0, 8), 'امره', w[9]]); t.flush();
+  t.overrule(p - 3);
+  check('overrule of another word does not release a stop', t.stopped === p && t.c === p && t.state[p - 3] === CORRECT && t.events.some(e => e.type === 'overruled' && !e.released), { stopped: t.stopped });
+}
+{
+  // remembered: the same word heard the same way again is "not clearly heard", no stop; another wrong word still stops
+  const w = words(36, 81, 81), p = M.pos(36, 81) + 8;
+  const t = teacher(36, 81); t.trust = new Map([[p, new Set(['امره'])]]);
+  live(t, [...w.slice(0, 8), 'امره', ...w.slice(9)]); t.flush();
+  check('a remembered overrule: no stop, "not clearly heard", noted as recalled', t.stopped === -1 && !t.events.some(e => e.type === 'stop') && t.state[p] === UNCLEAR && t.recalled.has(p) && t.heard.get(p) === 'امره' && t.c === M.pos(36, 82), { st: t.state[p], c: t.c - p });
+  const k = teacher(36, 81); k.trust = new Map([[p, new Set(['امره'])]]);
+  live(k, [...w.slice(0, 8), 'العظام', ...w.slice(9)]); k.flush();
+  check('...a different heard word at the same place still stops', k.events.some(e => e.type === 'stop' && e.pos === p));
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

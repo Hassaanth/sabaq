@@ -84,7 +84,12 @@ button:active { transform: scale(.95); }
 .site-in { max-width: 48rem; margin: 0 auto; padding-block: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: var(--t-sm); color: var(--ink); }
 .site-in a { text-decoration: none; }
 .status { max-width: 48rem; margin: 0 auto; padding-block: 8px; font-size: var(--t-sm); line-height: 1.4; color: var(--muted); display: flex; align-items: center; gap: 10px; min-height: 2.25rem; }
-.status > span:last-child { min-width: 0; }
+.status #statusText { min-width: 0; }
+/* (while stopped: one tap to say the word was right. Small enough that the line keeps its height) */
+.status .said { margin-left: auto; flex: none; min-height: 32px; padding: 4px 12px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink); font: inherit; font-size: var(--t-xs); font-weight: 600; white-space: nowrap; }
+.status .said[hidden] { display: none; }
+.status .said:active { transform: scale(.97); }
+.w.s3.rc { background: var(--check-bg); text-decoration-color: var(--check); }
 /* (on a phone the line keeps room for two rows of text: the page below never shifts as the message changes) */
 @media (max-width: 560px) { .status { min-height: 3.45rem; } }
 .status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--pending); flex: none; }
@@ -92,7 +97,9 @@ button:active { transform: scale(.95); }
 .status[data-live="finding"] .dot { background: var(--check); animation: pulse 1s ease-in-out infinite; }
 .status[data-live="stopped"] { color: var(--miss); }
 .status[data-live="stopped"] .dot { background: var(--miss); animation: pulse .6s ease-in-out infinite; }
-.status .stopword { font-family: var(--f-quran); font-size: 1.25rem; line-height: 1; }
+/* (line-height 0: the Quran font's own ascent and descent must not make its line taller than the others, or the
+   status line would grow while it shows a word) */
+.status .stopword { font-family: var(--f-quran); font-size: 1.25rem; line-height: 0; }
 .status button.link { border: 0; background: none; padding: 0; color: var(--lapis); text-decoration: underline; text-underline-offset: 3px; font-size: inherit; }
 @keyframes pulse { 50% { opacity: .35; } }
 
@@ -274,7 +281,7 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
       <a class="btn primary" href="https://hassaanth.github.io/sabaq/" target="_blank" rel="noopener">Open hassaanth.github.io/sabaq</a>
     </div>
   </div>
-  <div class="gutter"><div class="status" id="status" data-live="off" aria-live="polite"><span class="dot"></span><span id="statusText">Loading the Quran text…</span></div></div>
+  <div class="gutter"><div class="status" id="status" data-live="off" aria-live="polite"><span class="dot"></span><span id="statusText">Loading the Quran text…</span><button class="said" id="saidBtn" type="button" hidden>I said it right</button></div></div>
 
   <main id="main">
     <div class="page gutter">
@@ -348,6 +355,10 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
         <small class="hint">Speech recognition: NVIDIA Arabic FastConformer (CC-BY-4.0, credit: NVIDIA) and Tarteel AI's Quran Whisper models (Apache-2.0).</small>
         <small class="hint" id="srNote" hidden>iPhone only allows its live speech recognition (instant, like on a computer) while Siri is on: Settings › Siri. Turn it on, then reload this page.</small>
       </label>
+      <div class="field"><span>Words you said were right</span>
+        <button class="btn" id="forgetBtn" type="button">Forget my corrections</button>
+        <small class="hint" id="forgetNote"></small>
+      </div>
       <p class="hint">The Sabaq Quran model is Tarteel's open model trained on Quran recitation. It runs on your phone, downloads once (about 38 MB), and is used automatically on iPhone and Safari.</p>
       <p class="hint">Or type or paste Arabic words. They go through the same engine as speech, a few words at a time.</p>
       <textarea id="simText" lang="ar" placeholder="تبارك الذي بيده الملك"></textarea>

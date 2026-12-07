@@ -68,15 +68,18 @@ function openTunnel() {
   children.push(t);
   let done = false;
   const watch = buf => {
-    const m = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/.exec(buf.toString());
+    // cloudflared also prints its own control address (api.trycloudflare.com) in error messages: that is never ours
+    const m = [...buf.toString().matchAll(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/g)].map(x => x[0]).find(u => u !== 'https://api.trycloudflare.com');
     if (m && !done) {
       done = true;
-      const url = m[0];
+      const url = m;
       console.log('Public address:', url);
       current = url; fails = 0;
       // wait until the address answers through Cloudflare, then publish it
       (async () => {
-        for (let i = 0; i < 60; i++) { try { const r = await fetch(url + '/health'); if (r.ok) break; } catch (e) { /* not yet */ } await new Promise(r => setTimeout(r, 1000)); }
+        let up = false;
+        for (let i = 0; i < 60 && !up; i++) { try { const r = await fetch(url + '/health'); up = r.ok; } catch (e) { /* not yet */ } if (!up) await new Promise(r => setTimeout(r, 1000)); }
+        if (!up) { console.error('The new address never answered; not publishing it.'); return; }
         try { publish(url); } catch (e) { console.error('Could not publish the address:', e.message); }
         console.log('\nOpen https://hassaanth.github.io/sabaq/ on your phone (or ' + url + ' directly).');
       })();

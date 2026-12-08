@@ -246,6 +246,34 @@ Disconnect test (server killed 14 s in): reconnected by itself, 60/60 words foll
    a different word, a word 1–2 letters off, or a skipped word misses by 12 or more in 95–100%. An added word is
    mostly left to the steps below. Word gaps are ignored, so a join (wasl) or the Quran's own spelling (أمن for
    أم من) is no difference. Each decision is reported to the server log as `phone check`.
+
+   **Calibration, December 2026** (`node tests/score-calib.cjs`, server on 8789): 2,442 correct words by 6 reciters
+   (Al-Fatiha, Al-Haqqa 1–12, An-Nazi'at, 'Abasa; 402 of them in the long-madd ayahs 1:1–7, 69:1–3, 79:34–36,
+   80:33–37) and 642 planted substitutions (a word of the Quran unlike the right one). Each cell: correct words
+   called *slip* / substitutions called *fits* / substitutions called *slip* (caught by the check itself):
+
+   | FIT \ SLIP | 8 | 10 | 11 | **12** | 13 | 14 |
+   |---|---|---|---|---|---|---|
+   | 3, **4**, 5 or 6 (the same) | 1.31 / 0 / 100% | 0.74 / 0 / 99.69% | 0.61 / 0 / 99.69% | **0.57 / 0 / 99.69%** | 0.49 / 0 / 99.22% | 0.41 / 0 / 99.22% |
+
+   FIT and SLIP stay at **4 and 12**. SLIP 13 or 14 would spare 2 or 4 of the 14 correct words called *slip*, but 3
+   more substitutions would then wait for the second reading, and a near miss (one letter off, الجنوب for الجنود,
+   which this test does not plant) costs 12–14. Of those 14 words, 3 are one bad cut of the audio (Alafasy 1:6,
+   cost 44 and more) and 6 are الصاخة (80:33), one per reciter: the fast model writes it الصه, swallowing the held ا
+   and the doubled خ. So the app no longer takes a *slip* from a reading that wrote the word with letters left out
+   and none added: the second reading decides (`swallowed` in `wordCheck`). Two candidate scores were measured
+   (`costX` in `server/ctc-score.js`): the cost per letter-frame (the CTC score normalised without blank frames,
+   Bluche et al. 2020) at best calls 0.37% *slip* but catches 99.07% with FIT 0.02, which almost never says *fits*;
+   an entropy-based confidence (Laptev and Ginsburg 2022) hardly separates them (median 0.995 for correct words,
+   0.992 for substitutions), and as a gate on *slip* spares one word at most. Neither was adopted.
+   Join rule added from the same test: the last word's final ه may go unsaid on a word with al- (a ta marbuta stopped
+   on is a soft ه; al- rules out the pronoun ه, so علي for عليه is still a difference):
+   الحاقة (69:1–2) is no longer called a slip, and no substitution changed.
+   From `tests/sessions-madd.cjs` (Husary and Minshawi, 1:1–7, 69:1–3, 79:34–36, 80:33–37): going back to an
+   earlier phrase now reaches 22 s of audio (Husary's 80:33–34 is 19 s; it was 14 s, so الصاخة written الصه was
+   stopped without the second reading ever hearing it); a near word at a phrase's end only waits for the next phrase
+   if the word after the stop was not heard before it (الحاقة ends both 69:2 and 69:3); and a word written with
+   letters left out (الح for الحاقة) while the place was still being found is "not clearly heard", not a slip.
 4. A second, different model (Whisper) reads the audio again, with the end of the previous phrase in front. If
    Whisper loops (a repeated 3-word run) or returns nothing, the fast model re-reads with that context instead.
 5. **The right audio:** if the suspected word was heard in an earlier phrase (fast recitation can cut a phrase
@@ -286,6 +314,9 @@ Tests:
 node tests/engine.test.js     # 90 scenario tests, incl. teacher mode, moving on, fast joined words
 node tests/sessions.cjs       # realistic sessions through the real mic path (needs Playwright; see the file)
 node tests/stress.test.js     # 60,000-word noisy-recitation simulation
+node tests/overrule.cjs       # "I said it right" on the simulated iPhone, and the same audio again (remembered)
+node tests/score-calib.cjs    # the word check's threshold table (2,442 correct words, 642 substitutions)
+SESS="$PWD/tests/sessions-madd.cjs" node tests/run-sess.cjs   # long madds by slow reciters: no stop, no mark
 ```
 
 ### Testing on a real iPhone
@@ -338,6 +369,17 @@ red line under it and a ✓ ("mistake, then fixed"), so you can see afterwards w
 had to give you that you then went past stays red ("needed help"); both are in the review list at the end.
 
 A retry the recogniser hears slightly differently is accepted, as long as it isn't the same mistake again.
+
+**"I said it right", in one tap.** While you are stopped, a small *I said it right* button sits at the end of the
+status line (it never changes the line's height). Tap it when you know you said the word right: the stop ends, the
+qari is cut off, the word counts as recited, and Sabaq follows you from the next word. The same button is in any
+marked word's dialog. The summary counts these words ("word you marked as said right"), and each one is reported to
+the server log as `overruled`, with what was heard and the word check's scores, so false stops can be studied.
+
+Sabaq remembers the correction on this phone (`sabaq.overruled` in the browser's storage, at most 500): if the same
+word is later heard **exactly the same way** again, it is not stopped but marked amber ("Said right before"), and
+counted in the summary. Any other mistake at that word still stops you. *Forget this correction* in the word's dialog,
+or *Forget my corrections* under the keyboard button (the settings), undoes it.
 
 * Words you were already saying when the sound played do not set it off again; if you keep going anyway, it signals again after 5 words.
 * Restarts never stop you. Spelling-only differences (داود / داوود) never stop you.

@@ -32,6 +32,26 @@
     get(k, d) { try { const v = localStorage.getItem('sabaq.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem('sabaq.' + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } },
   };
+  // "I said it right", remembered on this phone ('sabaq.overruled'): [word position, what was heard there (normalised,
+  // no spaces)], newest last, at most 500. The tracker lets the same word heard the same way again through as "not
+  // clearly heard", shown amber, never a stop (engine.js _recall). Only that exact pair: any other mistake at the
+  // word still stops. 'Forget my corrections' (in the settings) clears them all; a word's own dialog, that word's.
+  const Overrules = {
+    list: (() => { const v = store.get('overruled', []); return Array.isArray(v) ? v.filter(x => Array.isArray(x) && Number.isInteger(x[0]) && typeof x[1] === 'string' && x[1]).slice(-500) : []; })(),
+    map: new Map(),
+    build() { this.map.clear(); for (const [p, h] of this.list) { if (!this.map.has(p)) this.map.set(p, new Set()); this.map.get(p).add(h); } },
+    add(p, heard) {
+      const h = String(heard || '').replace(/ /g, ''); if (!h) return;
+      this.list = this.list.filter(x => !(x[0] === p && x[1] === h)); this.list.push([p, h]);
+      if (this.list.length > 500) this.list = this.list.slice(-500);
+      this.save();
+    },
+    forget(p) { this.list = p == null ? [] : this.list.filter(x => x[0] !== p); this.save(); },
+    has(p) { return this.map.has(p); },
+    save() { store.set('overruled', this.list); this.build(); },
+  };
+  Overrules.build();
+  T.trust = Overrules.map;
 
   // ---------------------------------------------------------------- rendering
   let shown = -1, spans = [], lastVis = null, curSpan = null, lastCursor = -2;
@@ -255,15 +275,17 @@
     else if (view === T) v = s;
     else if (T.state[p] !== PENDING) v = T.state[p];
     else v = s === PENDING ? PENDING : TENTATIVE; // preview words are not settled: show progress, never a mistake
-    // (tens: 1 fixed, 2 stopped here now, 4 needed the qari: a mistake that stays marked)
+    // (tens: 1 fixed, 2 stopped here now, 4 needed the qari: a mistake that stays marked, 8 heard as when the reciter
+    // said it was right before: amber)
     if ((v === CORRECT || v === TENTATIVE) && T.fixed.has(p)) v = CORRECT + 10;
     else if (T.flagged.has(p) && p !== T.stopped && (v === UNCLEAR || v === PENDING || v === TENTATIVE)) v = UNCLEAR + 40;
+    else if (v === UNCLEAR && T.recalled.has(p)) v = UNCLEAR + 80;
     if (p === T.stopped) v += 20;
     return v;
   }
   function classFor(v) {
     const f = (v / 10) | 0;
-    return 'w s' + (v % 10) + (f & 2 ? ' stopw' : f & 1 ? ' fx' : '') + (f & 4 ? ' hlp' : '');
+    return 'w s' + (v % 10) + (f & 2 ? ' stopw' : f & 1 ? ' fx' : '') + (f & 4 ? ' hlp' : '') + (f & 8 ? ' rc' : '');
   }
 
   function anchorOf(view) {
@@ -349,7 +371,10 @@
     const view = P || T, st = $('status'), tx = $('statusText');
     const live = Input.active();
     const locked = view.c >= 0;
-    if (T.strict && T.stopped >= 0) {
+    // (one tap, while stopped: the reciter knows they said it right)
+    const said = $('saidBtn'), stoppedNow = T.strict && T.stopped >= 0;
+    if (said.hidden === stoppedNow) said.hidden = !stoppedNow;
+    if (stoppedNow) {
       st.dataset.live = 'stopped';
       const p = T.stopped;
       const w = document.createElement('bdi'); w.className = 'stopword'; w.lang = 'ar'; w.dir = 'rtl'; w.textContent = M.disp[p];
@@ -360,7 +385,8 @@
         const n = Coach.secsLeft();
         tx.replaceChildren(document.createTextNode(n ? 'Stopped. Say the word yourself (' + n + ')' : 'Stopped. Listening to your try…'));
       } else {
-        tx.replaceChildren(document.createTextNode('Your turn: say '), w, document.createTextNode(' or the whole ayah (' + at.surah + ':' + at.ayah + '), then carry on.'));
+        // (short enough for two lines beside the "I said it right" button on a phone: the line keeps its height)
+        tx.replaceChildren(document.createTextNode('Your turn: say '), w, document.createTextNode(' or the ayah (' + at.surah + ':' + at.ayah + '), then carry on.'));
       }
       return;
     }
@@ -467,7 +493,9 @@
       this.gateUntil = Math.max(before, Date.now() + delayMs + 1500);
       // "Listen" from now until the qari has finished, so "Your turn" only shows once the reciter can speak
       this.speaking = p; render(false);
+      const epoch = this.epoch;
       const buf = await this.buffer(p);
+      if (epoch !== this.epoch) return false; // (stopped while the recording loaded)
       if (!buf || !a) { this.gateUntil = before; this.speaking = -1; render(false); toast('No qari recording for this word here.', 3000); return false; }
       if (this.source) { try { this.source.stop(); } catch (e) { /* ended */ } }
       const src = a.createBufferSource(), g = a.createGain();
@@ -483,6 +511,13 @@
       const done = () => { if (this.source === src) { this.source = null; this.speaking = -1; render(false); } };
       setTimeout(done, listenMs + 20);
       return true;
+    },
+    // Stop at once (the reciter said they were right): the mic listens again now.
+    epoch: 0,
+    stop() {
+      this.epoch++;
+      if (this.source) { try { this.source.stop(); } catch (e) { /* ended */ } this.source = null; }
+      this.speaking = -1; this.gateUntil = Math.min(this.gateUntil, Date.now());
     },
     preload(surahNo) {
       const A = window.SABAQ_AUDIO;
@@ -582,8 +617,13 @@
         soundStop();
         if (canVibrate()) { try { navigator.vibrate([70, 50, 70]); } catch (err) { /* not allowed */ } }
         Coach.stop(e.pos, e.state, e.to);
-        report('stop', { word: M.disp[e.pos], at: where(e.pos), state: e.state, wps: +wordsPerSec().toFixed(2), rec: Rec.on ? Rec.sid : undefined, heard: Rec.on ? (ModelMic.judgingText || '').slice(0, 120) : undefined });
+        // (with how old the audio judged was, and the word check's costs, if one ran on this word: the owner's real
+        // sessions can then be read from the server's log)
+        const chk = ModelMic.checkOf(e.pos);
+        report('stop', { word: M.disp[e.pos], at: where(e.pos), state: e.state, heardAs: T.heard.get(e.pos), wps: +wordsPerSec().toFixed(2), age: ModelMic.audioAge(), fit: chk && chk.fit, slip: chk && chk.slip, costs: chk && chk.costs, rec: Rec.on ? Rec.sid : undefined, heard: Rec.on ? (ModelMic.judgingText || '').slice(0, 120) : undefined });
       }
+      else if (e.type === 'overruled') { toast(e.released && e.pos + 1 < M.N ? 'Marked as said right. Carry on from ' + M.disp[e.pos + 1] + '.' : 'Marked as said right.', 3000); }
+      else if (e.type === 'recalled') toast('Heard as when you said it was right before: not stopped. ' + M.disp[e.pos] + ' is marked amber.', 3200);
       else if (e.type === 'moveOn') {
         toast((e.continued ? 'Carrying on. ' : e.auto ? 'Moving on after 3 tries. ' : 'Moving on. ') + M.disp[e.pos] + ' is marked for review.', 3200);
         Coach.reset(); render(false);
@@ -1624,6 +1664,7 @@
       // a click, a cough or a door is not a phrase: at least 0.2 s of clear sound
       if (audioSeg.length > 16000 * 0.25 && voicedN >= 10) {
         this.audioOf.set(this.seg, audioSeg); if (this.audioOf.size > 6) this.audioOf.delete(this.audioOf.keys().next().value);
+        (this.endAt = this.endAt || new Map()).set(this.seg, performance.now()); if (this.endAt.size > 6) this.endAt.delete(this.endAt.keys().next().value);
         this.pendingFinal.add(this.seg);
         this.finals.push({ kind: 'final', seg: this.seg, audio: audioSeg.slice() }); this.pump();
       }
@@ -1844,7 +1885,33 @@
       // judgeNow, which can go back to earlier phrases, decide)
       const near = x => x >= 0 && x < M.N && heard.some(w => E.sim(w, M.keys[x]) >= 0.84);
       const anchored = short || near(p - 1) || near(p + 1);
-      return { costs, R, fit, slip, ms, decided: fit <= SCORE_FIT ? 'fits' : slip >= SCORE_SLIP && anchored ? 'slip' : 'unsure' };
+      // (the reading wrote the word with letters left out and none added: الصه for الصاخه after a 6-count madd and a
+      // doubled letter, الحاق for الحاقه stopped on. The fast model swallowed held letters, so its alignment cannot
+      // fit the word either: that is no proof of a slip, and the second reading decides. Seen for all 6 reciters in
+      // tests/score-calib.cjs and in tests/sessions-madd.cjs. Also when an earlier phrase wrote it so (the words still
+      // waiting in the tracker): the word is then not in this audio at all, and the going back below decides)
+      const swallowed = this.swallowedAt(p, heard);
+      const wc = { costs, R, fit, slip, ms, swallowed, decided: fit <= SCORE_FIT ? 'fits' : slip >= SCORE_SLIP && anchored && !swallowed ? 'slip' : 'unsure' };
+      this.lastCheck = { p, at: performance.now(), fit, slip, costs };
+      return wc;
+    },
+    // word p is written, in these heard words or the ones still waiting in the tracker, with letters left out and
+    // none added (at least 3 kept)
+    swallowedAt(p, heard) {
+      const key = M.keys[p], within = w => { let i = 0; for (const ch of key) if (ch === w[i]) i++; return i === w.length; };
+      return heard.concat(T.q.slice(T.qi)).some(w => w.length >= 3 && w.length < key.length && E.sim(w, key) >= 0.5 && within(w));
+    },
+    // the last word check, if it was on word p and recent (for the server log: see report('stop'), report('overruled'))
+    checkOf(p) { const c = this.lastCheck; return c && c.p === p && performance.now() - c.at < 30000 ? c : null; },
+    // how old (s) the audio being judged is: from the end of the phrase being judged, or the link's lag while the
+    // reciter is still speaking (a live reading)
+    audioAge() {
+      if (!this.on) return undefined;
+      const now = performance.now(), end = this.endAt && this.judging != null ? this.endAt.get(this.judging) : null;
+      if (end != null) return +((now - end) / 1000).toFixed(2);
+      if (this.inSpeech) return +((this.worker && this.worker.behind ? this.worker.behind() : 0) || 0).toFixed(2);
+      const last = this.endAt && this.endAt.size ? [...this.endAt.values()].pop() : null;
+      return last != null ? +((now - last) / 1000).toFixed(2) : undefined;
     },
     async judge(text, seg) {
       this.judging = seg;
@@ -1926,12 +1993,36 @@
         if (window.__asrLog) window.__asrLog.push({ kind: 'verify', seg, text: a, at: performance.now() }); // dev-only test log
         return a;
       };
+      // (the second reading of this phrase alone, without the words of its context or the ones already locked in)
+      const readAlone = async () => {
+        const alt = await read2(audioSeg, prev ? prev.subarray(Math.max(0, prev.length - 24000)) : null);
+        // drop the words of that context: the second reading starts where this phrase's first word is found
+        let altW = alt ? E.tokenize(alt) : [];
+        if (prev && full.length) { const i = altW.indexOf(full[0]); if (i > 0 && i <= 6) altW = altW.slice(i); }
+        return altW.length ? this.unlocked(altW.join(' '), seg, !!prev) : '';
+      };
+      // (a reading with no stop, mistake, move or extra word in it)
+      const fitsAll = t => { const C = T.clone(); const n0 = C.events.length; C.feed(E.tokenize(t)); C.flush(); return !C.events.slice(n0).some(e => /^(stop|mistake|relocated)$/.test(e.type)) && C.stats.extras === T.stats.extras && C.lost.length <= T.lost.length; };
       // A breath in the middle of a word cuts the phrase there: its last word is then only part of the right one
       // ("حيم" for عليم, finished in the next phrase). A near word at the very end of a phrase is not judged now: it
       // waits for what comes next. If the reciter carries on, the next phrase has the word; if they stay quiet, the
       // end-of-phrase check judges it after a short silence, as before.
       { const last = full[full.length - 1];
-        if (st1.state === CLOSE && last && T.stopped < 0 && E.sim(last, M.keys[st1.pos]) >= 0.5 && E.sim(last, M.keys[st1.pos]) < 0.84 && !full.slice(0, -1).some(w => E.sim(w, M.keys[st1.pos]) >= 0.5)) {
+        if (st1.state === CLOSE && last && T.stopped < 0 && E.sim(last, M.keys[st1.pos]) >= 0.5 && E.sim(last, M.keys[st1.pos]) < 0.84 && !full.slice(0, -1).some(w => E.sim(w, M.keys[st1.pos]) >= 0.5)
+          // (and the word after the stop was not heard before the last word: then the stop is an earlier word with the
+          // same letters (الحاقة in 69:2, the last word of 69:3 the same), not this phrase's end)
+          && !(st1.pos + 1 < M.N && full.slice(0, -1).some(w => E.sim(w, M.keys[st1.pos + 1]) >= 0.84))) {
+          // (written with letters left out and none added (الصه for الصاخة, a long madd): the fast model swallowed
+          // held letters, and a reciter who then pauses at the ayah's end would be stopped by the end-of-phrase check
+          // on that one reading. The second model reads the phrase now: if it hears no mistake, there is none. If it
+          // does, nothing changes: the word still waits for the next phrase)
+          if (this.swallowedAt(st1.pos, full)) {
+            const a2 = await readAlone();
+            if (a2 && E.tokenize(a2).length >= E.tokenize(text).length - 1 && fitsAll(a2)) {
+              if (window.__asrLog) window.__asrLog.push({ kind: 'judge', seg, at: performance.now(), text: 'second reading clean: [' + a2 + ']' }); // dev-only
+              commit(a2, true, true); return;
+            }
+          }
           if (window.__asrLog) window.__asrLog.push({ kind: 'judge', seg, at: performance.now(), text: 'near word at the end of the phrase (' + last + ' for ' + M.disp[st1.pos] + '): waiting for the next phrase' }); // dev-only
           commit(text, true, true);
           return;
@@ -1943,8 +2034,8 @@
       // nothing. So the tracker goes back to where the previous phrase began (nothing was shown as a mistake since),
       // the double-check reads both phrases' audio together, and both phrases are judged again from both readings.
       // (the latest earlier phrase that began before the suspected word (the word at the cursor when a phrase began may
-      // have been said at the end of the phrase before it), up to 3 phrases and 14 s back; a phrase
-      // in between may have been only a breath or a cough)
+      // have been said at the end of the phrase before it), up to 3 phrases and 22 s back (a slow reciter's long
+      // madds: Husary's 80:33-34 is 19 s); a phrase in between may have been only a breath or a cough)
       const snaps = this.snaps || [];
       let k = snaps.length - 1;
       while (k >= 0 && !(snaps[k].T.c <= st1.pos)) k--;
@@ -1953,7 +2044,7 @@
       if (S && S.T.c > 0 && T.stopped < 0) {
         span = [];
         for (let g = S.from != null ? S.from : S.seg; g <= seg; g++) { const a = this.audioOf.get(g); if (a) span.push(a); else if (g === S.seg || g === seg) { span = null; break; } }
-        if (span && span.reduce((n, a) => n + a.length, 0) > 16000 * 14) span = null;
+        if (span && span.reduce((n, a) => n + a.length, 0) > 16000 * 22) span = null;
       }
       if (span) {
         clearTimeout(idleTimer);
@@ -1978,19 +2069,11 @@
           if (window.__asrLog) window.__asrLog.push({ kind: 'judge', seg, at: performance.now(), text: 'went back ' + (seg - S.seg) + ' phrase(s): first [' + text + '] second [' + altRest + ']' }); // dev-only
         }
       }
-      if (altRest == null) {
-        const ctxAudio = prev ? prev.subarray(Math.max(0, prev.length - 24000)) : null;
-        const alt = await read2(audioSeg, ctxAudio);
-        // drop the words of that context: the second reading starts where this phrase's first word is found
-        let altW = alt ? E.tokenize(alt) : [];
-        if (prev && full.length) { const i = altW.indexOf(full[0]); if (i > 0 && i <= 6) altW = altW.slice(i); }
-        altRest = altW.length ? this.unlocked(altW.join(' '), seg, !!prev) : '';
-      }
+      if (altRest == null) altRest = await readAlone();
       // The second reading, by a different model, hears no mistake at all (and as many words): the first reading was
       // garbled as a whole (fast recitation can turn "وهو حسير ولقد زينا" into "بسم الله الرحمن الرحيم"), and
       // mending it word by word would keep its garbage. No stop: a stop needs both readings to hear the mistake.
       const altN = E.tokenize(altRest).length;
-      const fitsAll = t => { const C = T.clone(); const n0 = C.events.length; C.feed(E.tokenize(t)); C.flush(); return !C.events.slice(n0).some(e => /^(stop|mistake|relocated)$/.test(e.type)) && C.stats.extras === T.stats.extras && C.lost.length <= T.lost.length; };
       { const w = E.tokenize(altRest);
         if (w.length > 2 && T.c >= 0 && !fitsAll(altRest) && !(E.sim(w[0], M.keys[T.c]) >= 0.5) && fitsAll(w.slice(1).join(' '))) altRest = w.slice(1).join(' '); }
       if (altN && altN >= E.tokenize(text).length - 1 && fitsAll(altRest)) {
@@ -2179,7 +2262,15 @@
   document.querySelectorAll('dialog').forEach(d => {
     d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
   });
-  function openType() { closeAll(); $('typeDlg').showModal(); }
+  function openType() { closeAll(); syncForget(); $('typeDlg').showModal(); }
+  // 'Forget my corrections': the words marked "I said it right" that this phone remembers (see Overrules)
+  function syncForget() {
+    const n = Overrules.list.length;
+    $('forgetNote').textContent = n ? n + (n === 1 ? ' word you said was right is' : ' words you said were right are') + ' remembered on this phone: heard the same way again, Sabaq marks them amber instead of stopping you.'
+      : 'Nothing remembered. When you tap "I said it right", Sabaq remembers it on this phone.';
+    $('forgetBtn').disabled = !n;
+  }
+  $('forgetBtn').addEventListener('click', () => { Overrules.forget(); syncForget(); toast('Your corrections are forgotten.'); });
 
   // surah picker
   function buildSurahList(filter) {
@@ -2230,9 +2321,23 @@
     [WRONG]: ['Wrong word', 'miss', 'A different word was said here.'],
     [MISSED]: ['Skipped', 'miss', 'This word was skipped.'],
   };
+  const RECALLED_INFO = ['Said right before', 'check', 'Sabaq heard the same thing here as when you tapped "I said it right" before, so it did not stop you. If it was a mistake after all, forget the correction.'];
+  // "I said it right" (the word's dialog, or the status line while stopped): word p counts as recited, and stopped
+  // there, the reciter is followed from the next word. What was heard is remembered (see Overrules).
+  function overruleWord(p) {
+    const heard = T.heard.get(p) || '', st = T.state[p], wasStopped = T.stopped === p, chk = ModelMic.checkOf(p);
+    T.overrule(p);
+    if (heard) Overrules.add(p, heard);
+    Coach.reset(); Qari.stop(); P = null;
+    handleEvents(); render(false);
+    report('overruled', { word: M.disp[p], at: where(p), heardAs: heard || undefined, state: st, stopped: wasStopped, fit: chk && chk.fit, slip: chk && chk.slip, costs: chk && chk.costs, wps: +wordsPerSec().toFixed(2) });
+  }
+  $('saidBtn').addEventListener('click', () => { if (T.stopped >= 0) overruleWord(T.stopped); });
   function openWord(p) {
     const st = T.state[p], w = M.where(p);
     const info = st === CORRECT && T.fixed.has(p) ? ['Fixed', 'ok', 'A mistake here (missed or wrong at first), then recited correctly.']
+      : st === CORRECT && T.overruled.has(p) ? ['You said it right', 'ok', 'You told Sabaq this word was right. If the same thing is heard here again, Sabaq marks it amber instead of stopping you.']
+      : st === UNCLEAR && T.recalled.has(p) ? RECALLED_INFO
       : T.flagged.has(p) && st !== CORRECT && st !== WRONG && st !== MISSED ? ['Needed help', 'miss', 'You were stopped on this word and the qari recited it for you.'] : STATE_INFO[st];
     $('wordDlgTitle').textContent = `${M.surahs[w.surah - 1].en} · ayah ${w.ayah}`;
     const body = $('wordBody');
@@ -2254,8 +2359,13 @@
     foot.replaceChildren();
     if (st === CLOSE || st === WRONG || st === MISSED || st === UNCLEAR) {
       const ok = document.createElement('button'); ok.className = 'btn'; ok.type = 'button'; ok.textContent = 'I said it right';
-      ok.addEventListener('click', () => { T.state[p] = CORRECT; T.heard.delete(p); closeAll(); render(false); toast('Marked as recited'); });
+      ok.addEventListener('click', () => { closeAll(); overruleWord(p); });
       foot.append(ok);
+    }
+    if (Overrules.has(p)) {
+      const fg = document.createElement('button'); fg.className = 'btn'; fg.type = 'button'; fg.textContent = 'Forget this correction';
+      fg.addEventListener('click', () => { Overrules.forget(p); closeAll(); toast('Forgotten: Sabaq will judge this word as usual.'); });
+      foot.append(fg);
     }
     const hear = document.createElement('button'); hear.className = 'btn'; hear.type = 'button'; hear.textContent = 'Listen';
     hear.addEventListener('click', () => { audio(); Qari.play(p); });
@@ -2294,14 +2404,17 @@
       if (T.fixed.size) fact(T.fixed.size, T.fixed.size === 1 ? 'mistake fixed after a stop or self-correction' : 'mistakes fixed after a stop or self-correction');
       else if (T.stats.selfCorrected) fact(T.stats.selfCorrected, T.stats.selfCorrected === 1 ? 'mistake you corrected yourself' : 'mistakes you corrected yourself');
       if (s.unclear) fact(s.unclear, s.unclear === 1 ? 'word the recognizer did not catch, not counted' : 'words the recognizer did not catch, not counted');
+      const said = [...T.overruled].filter(p => T.state[p] === CORRECT).length, recalled = [...T.recalled].filter(p => T.state[p] === UNCLEAR).length;
+      if (said) fact(said, said === 1 ? 'word you marked as said right' : 'words you marked as said right');
+      if (recalled) fact(recalled, recalled === 1 ? 'word heard as when you said it was right before (amber), not stopped' : 'words heard as when you said they were right before (amber), not stopped');
       body.append(score, facts);
       const rows = [];
-      for (let p = 0; p < T.state.length; p++) if (T.state[p] === WRONG || T.state[p] === MISSED || T.state[p] === CLOSE || (T.flagged.has(p) && T.state[p] !== CORRECT)) rows.push(p);
+      for (let p = 0; p < T.state.length; p++) if (T.state[p] === WRONG || T.state[p] === MISSED || T.state[p] === CLOSE || (T.flagged.has(p) && T.state[p] !== CORRECT) || (T.state[p] === UNCLEAR && T.recalled.has(p))) rows.push(p);
       if (rows.length) {
         const lab = document.createElement('div'); lab.className = 'section-label'; lab.textContent = 'Review';
         const list = document.createElement('div'); list.className = 'mlist';
         for (const p of rows.slice(0, 60)) {
-          const w = M.where(p), st = T.state[p], info = T.flagged.has(p) && st !== WRONG && st !== MISSED && st !== CLOSE ? ['Needed help', 'miss'] : STATE_INFO[st];
+          const w = M.where(p), st = T.state[p], info = T.flagged.has(p) && st !== WRONG && st !== MISSED && st !== CLOSE ? ['Needed help', 'miss'] : st === UNCLEAR && T.recalled.has(p) ? RECALLED_INFO : STATE_INFO[st];
           const b = document.createElement('button'); b.type = 'button'; b.className = 'mrow';
           b.innerHTML = '<span class="ref"></span><span class="wd" lang="ar"></span><span class="pill"></span>';
           b.querySelector('.ref').textContent = w.surah + ':' + w.ayah;
@@ -2321,7 +2434,7 @@
   $('resetBtn').addEventListener('click', () => {
     const at = T.c;
     const strict = T.strict;
-    T = new E.Tracker(M); P = null; phraseSkip = 0; Coach.reset(); T.strict = strict;
+    T = new E.Tracker(M); P = null; phraseSkip = 0; Coach.reset(); T.strict = strict; T.trust = Overrules.map;
     if (at >= 0 && shown >= 0) T.setPosition(M.surahs[shown].start);
     closeAll(); render(false); main.scrollTop = 0;
     toast('Cleared. Ready to start again.');

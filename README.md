@@ -129,8 +129,21 @@ Reciters take turns on each model lane, so one person's long backlog can't hold 
 is checked every 20 s (a phone that vanished is let go within ~40 s). On SIGTERM/SIGINT the server stops taking
 new reciters, tells the open ones (their phones reconnect by themselves), lets running readings finish, and exits.
 
-`GET /health` reports: ready, models, connections, memory, and rolling timings per kind of reading
+`GET /health` reports: ready, models, connections, memory, uptime (s), backlog (`jobs` waiting and `oldestMs`, how
+long the oldest has waited), and rolling timings per kind of reading
 (`msMedian`/`msP90` = model time, `waitMedian`/`waitP90` = audio arrived → model started).
+
+**`THREADS=6` on the 12-core PC (advice only; the default is unchanged).** Measured December 2026 on this PC while
+two other speech servers and test browsers were running, 6 s of a real recitation, 9 readings per round, median ms
+of four rounds each:
+
+| | phrase reading (FastConformer) | double-check (Whisper) |
+|---|---|---|
+| default (8 live threads / 4) | 381, 339, 348, 363 | 1,689, 1,509, 1,653, 995 |
+| `THREADS=6` (6 / 6) | 313, 126, 300, 299 | 1,993, 996, 1,971, 1,520 |
+
+Phrase readings were about 50 ms faster with 6; the double-checks were no faster, and the rounds vary by up to 2x
+because the PC was busy. Worth trying `THREADS=6` when the PC does nothing else; keep the default otherwise.
 
 ### Deploying the server permanently
 
@@ -154,6 +167,73 @@ CPU only (no GPU). See "Measured" below for how much CPU.
 Options: a small always-on VM (2 vCPU / 4 GB, roughly $4–6 a month at Hetzner or similar), or Oracle Cloud's
 Always-Free Arm VM (sherpa-onnx ships Linux arm64 builds). A free Hugging Face Docker Space also runs the Dockerfile,
 but it sleeps when unused and wakes slowly, so the first recitation after a quiet spell falls back to the phone.
+
+### A permanent address for the server on this PC
+
+`node start-public.js` opens a free Cloudflare *quick* tunnel: no account, but a new address each time it restarts.
+Each restart costs a reciter about 7 s of reconnect tries, then the slower phone model, and the website needs about
+a minute to publish the new address. A permanent address keeps this PC's speed and removes all of that. Then run
+`start-public.js` with `PUBLIC_URL` set: it opens no quick tunnel, watches `PUBLIC_URL/health` every minute, and
+publishes the address in `asr-url.json` once, if it is not already there.
+
+| Route | Cost and account | Limits | Run it with |
+|---|---|---|---|
+| Cloudflare named tunnel (recommended) | free Cloudflare account, plus a domain of your own (about $10 a year, needs a card) | none that matter here; about 40 minutes to set up | `PUBLIC_URL=https://sabaq.your.domain TUNNEL_NAME=sabaq node start-public.js` |
+| Tailscale Funnel | free, no card | non-commercial use only; the address is `https://<pc-name>.<tailnet>.ts.net` | `PUBLIC_URL=https://<pc-name>.<tailnet>.ts.net node start-public.js` (with `tailscale funnel` running) |
+| ngrok free domain | free ngrok account | 1 GB of traffic a month (about 9 hours of reciting at 16 kHz); one free static domain | `PUBLIC_URL=https://<name>.ngrok-free.app node start-public.js` (with `ngrok http` running) |
+| Quick tunnel (today) | free, no account | new address on every restart | `node start-public.js` |
+
+**Cloudflare named tunnel** (needs your Cloudflare account and a domain added to it):
+1. Install `cloudflared` and log in once: `cloudflared tunnel login` (opens the browser; pick the domain).
+2. `cloudflared tunnel create sabaq` (makes the tunnel and its credentials file in `%USERPROFILE%\.cloudflared`).
+3. `cloudflared tunnel route dns sabaq sabaq.your.domain` (the address points at the tunnel).
+4. Create `%USERPROFILE%\.cloudflared\config.yml`:
+   ```
+   tunnel: sabaq
+   credentials-file: C:\Users\<you>\.cloudflared\<tunnel-id>.json
+   ingress:
+     - hostname: sabaq.your.domain
+       service: http://localhost:8787
+     - service: http_status:404
+   ```
+5. `cd server && set PUBLIC_URL=https://sabaq.your.domain&& set TUNNEL_NAME=sabaq&& node start-public.js`. It starts
+   `cloudflared tunnel run sabaq` itself and restarts it if it exits or stops answering.
+
+**Tailscale Funnel** (free Tailscale account; personal use only):
+1. Install Tailscale on the PC and sign in. In the admin console, turn on HTTPS certificates and allow Funnel for
+   this machine.
+2. `tailscale funnel --bg 8787` (the PC's speech server, public at `https://<pc-name>.<tailnet>.ts.net`).
+3. `cd server && set PUBLIC_URL=https://<pc-name>.<tailnet>.ts.net&& node start-public.js`.
+
+**ngrok free domain** (free ngrok account; 1 GB a month):
+1. Install ngrok, `ngrok config add-authtoken <your token>`, and claim the free static domain in the ngrok dashboard.
+2. `ngrok http --url=<name>.ngrok-free.app 8787` (keep it running).
+3. `cd server && set PUBLIC_URL=https://<name>.ngrok-free.app&& node start-public.js`.
+
+`start-public.js` publishes only from the `main` branch (that is what the website serves); on any other branch it
+writes and pushes nothing and says why. Its other settings: `PUBLISH=0` only prints the address, `REPO` is the
+repository to publish in, `HEALTH_TRIES` (60) is how many seconds a new address gets to answer `/health` with
+`ready: true` before it is not published, `CHECK_SECS` (60) is the time between checks of the public address.
+
+### Alerts when something goes wrong
+
+Off until you choose where they go. Set `NOTIFY_URL` before `node start-public.js` (the speech server it starts
+uses the same setting). The simplest free choice: install the **ntfy** app on the phone, subscribe to a long topic
+name nobody would guess, and use `NOTIFY_URL=https://ntfy.sh/<that-topic>`. Any webhook works too, with
+`NOTIFY_FORMAT=json` (`{ "event", "text", "time" }`); the default is plain text with a `Title` header.
+
+| Event | When |
+|---|---|
+| `tunnel-down` | the public address failed 3 checks in a row (a new tunnel is opened) |
+| `tunnel-back` | it answers again (with its address) |
+| `published` / `not-published` | a new address was published, or was not (it never answered, the branch is not `main`, or the push failed) |
+| `model-failed` | a speech model did not load |
+| `server-error` | the speech server stopped on an error |
+| `phones-lost` | 3 phones reported losing the server within 5 minutes |
+| `slow-queue` | the queue wait's 90th percentile was over 2 s for a minute |
+
+At most one message per event every 10 minutes; each gives up after 5 s and never stops the server. Messages carry
+the event, the time, counts and the public address only: never audio and never recited text.
 
 ### Measured (November 2026, Al-Mulk 1–5, phone CPU emulated at 4× slower, server on this PC)
 
@@ -323,6 +403,9 @@ node tests/stress.test.js     # 60,000-word noisy-recitation simulation
 node tests/overrule.cjs       # "I said it right" on the simulated iPhone, and the same audio again (remembered)
 node tests/score-calib.cjs    # the word check's threshold table (2,442 correct words, 642 substitutions)
 SESS="$PWD/tests/sessions-madd.cjs" node tests/run-sess.cjs   # long madds by slow reciters: no stop, no mark
+node tests/start-public.test.js   # publishing the address: stub cloudflared, a temporary repository (no network)
+node tests/notify.test.js         # the alerts: formats, one per event per 10 minutes, 5 s timeout, no recited text
+node tests/fallback-line.cjs      # "Sabaq's fast server cannot be reached" and its Retry, on the simulated iPhone
 ```
 
 ### Testing on a real iPhone

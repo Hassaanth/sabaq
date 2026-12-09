@@ -101,6 +101,12 @@ button:active { transform: scale(.95); }
 .status .said { margin-left: auto; flex: none; min-height: 32px; padding: 4px 12px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink); font: inherit; font-size: var(--t-xs); font-weight: 600; white-space: nowrap; }
 .status .said[hidden] { display: none; }
 .status .said:active { transform: scale(.97); }
+/* (the phone's own model took over: said until the server is back, with a way to try it again now) */
+.fallback { max-width: 48rem; margin: 0 auto 6px; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); color: var(--ink); font-size: var(--t-xs); line-height: 1.4; display: flex; align-items: center; gap: 10px; }
+.fallback[hidden] { display: none; }
+.fallback span { min-width: 0; }
+.fallback button { margin-left: auto; flex: none; min-height: 32px; padding: 4px 12px; border: 1px solid var(--rule); border-radius: 999px; background: var(--paper, var(--sheet)); color: var(--ink); font: inherit; font-weight: 600; }
+.fallback button:active { transform: scale(.97); }
 .w.s3.rc { background: var(--check-bg); text-decoration-color: var(--check); }
 /* (on a phone the line keeps room for two rows of text: the page below never shifts as the message changes) */
 @media (max-width: 560px) { .status { min-height: 3.45rem; } }
@@ -293,7 +299,8 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
       <a class="btn primary" href="https://hassaanth.github.io/sabaq/" target="_blank" rel="noopener">Open hassaanth.github.io/sabaq</a>
     </div>
   </div>
-  <div class="gutter"><div class="status" id="status" data-live="off" aria-live="polite"><span class="dot"></span><span id="statusText">Loading the Quran text…</span><button class="said" id="saidBtn" type="button" hidden>I said it right</button></div></div>
+  <div class="gutter"><div class="status" id="status" data-live="off" aria-live="polite"><span class="dot"></span><span id="statusText">Loading the Quran text…</span><button class="said" id="saidBtn" type="button" hidden>I said it right</button></div>
+    <div class="fallback" id="fallbackNote" role="status" hidden><span>Sabaq's fast server cannot be reached. Using the slower model on this phone.</span><button id="fallbackRetry" type="button">Retry</button></div></div>
 
   <main id="main">
     <div class="page gutter">
@@ -389,7 +396,7 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
 
 <script src="quran-data.js?v=65e2e55f"></script>
 <script src="engine.js?v=9b9b339a"></script>
-<script src="app.js?v=d3169caa"></script>
+<script src="app.js?v=9abd880f"></script>
 
 </body>
 </html>

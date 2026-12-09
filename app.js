@@ -1201,6 +1201,8 @@
         return;
       }
       this.remote = false;
+      // (said on screen, with Retry, unless no server is wanted: ?asr=off, or the claude.ai demo)
+      if (!(serverFixed && !asrServer)) { this.showFallback(true); report('fallback', { server: asrServer }); }
       this.probeForServer();
       this.worker = new Worker('asr-worker.js', { type: 'module' });
       this.worker.onmessage = e => this.onMessage(e.data);
@@ -1261,28 +1263,43 @@
     probeForServer() {
       clearInterval(this.probeTimer);
       if (serverFixed && !asrServer) return; // (?asr=off, or the claude.ai demo)
-      let probing = false;
-      this.probeTimer = setInterval(async () => {
-        if (this.remote) { clearInterval(this.probeTimer); return; }
-        if (probing || this.inSpeech || this.busy || this.finals.length) return;   // (not in the middle of a phrase)
-        probing = true;
-        try {
-          let u = null;
-          if (asrServer) {
-            const base = asrServer.replace(/^ws/, 'http').replace(/\/asr$/, ''), ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 5000);
-            const h = await fetch(base + '/health', { cache: 'no-store', mode: 'cors', signal: ctl.signal }).then(x => (x.ok ? x.json() : null)).catch(() => null);
-            clearTimeout(t); if (h && h.ready) u = asrServer;
-          }
-          if (!u && !serverFixed) u = await lookUpServer(5000);
-          if (!u || this.remote || this.inSpeech || this.busy || this.finals.length) return;
-          asrServer = u;
-          clearInterval(this.probeTimer);
-          try { this.worker && this.worker.terminate(); } catch (e) { /* gone */ }
-          this.worker = null; this.ready = false; this.init();
-          toast('Connected to Sabaq\'s speech server.', 2500);
-          report('server-back', { server: asrServer });
-        } finally { probing = false; }
-      }, 15000);
+      this.probeTimer = setInterval(() => { if (this.remote) clearInterval(this.probeTimer); else this.tryServer(false); }, 15000);
+    },
+    // The line under the status while the phone's model reads instead of the server
+    showFallback(on) { const n = $('fallbackNote'); if (n) n.hidden = !on; },
+    // Retry: look for the server now. Mid-phrase too (the phrase is sent to the server again in full, as after a
+    // reconnect), once the phone's model has finished the reading it is doing (up to 10 s).
+    async retryNow() {
+      const b = $('fallbackRetry');
+      if (b) { b.disabled = true; b.textContent = 'Trying…'; }
+      try {
+        for (let i = 0; i < 33 && this.busy && !this.remote; i++) await new Promise(r => setTimeout(r, 300));
+        if (!(await this.tryServer(true)) && !this.remote) toast('Sabaq\'s fast server still cannot be reached.', 3000);
+      } finally { if (b) { b.disabled = false; b.textContent = 'Retry'; } }
+    },
+    // One look for the server (every 15 s between phrases, or now from Retry). True if it switched to the server.
+    async tryServer(now) {
+      if (this.remote || this.probing) return false;
+      if (now ? this.busy : this.inSpeech || this.busy || this.finals.length) return false;   // (not in the middle of a phrase)
+      this.probing = true;
+      try {
+        let u = null;
+        if (asrServer) {
+          const base = asrServer.replace(/^ws/, 'http').replace(/\/asr$/, ''), ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 5000);
+          const h = await fetch(base + '/health', { cache: 'no-store', mode: 'cors', signal: ctl.signal }).then(x => (x.ok ? x.json() : null)).catch(() => null);
+          clearTimeout(t); if (h && h.ready) u = asrServer;
+        }
+        if (!u && !serverFixed) u = await lookUpServer(5000);
+        if (!u || this.remote || (now ? this.busy : this.inSpeech || this.busy || this.finals.length)) return false;
+        asrServer = u;
+        clearInterval(this.probeTimer);
+        try { this.worker && this.worker.terminate(); } catch (e) { /* gone */ }
+        this.worker = null; this.ready = false; this.busy = false; this.init();
+        this.showFallback(false);
+        toast('Connected to Sabaq\'s speech server.', 2500);
+        report('server-back', { server: asrServer, retry: now ? 1 : undefined });
+        return true;
+      } finally { this.probing = false; }
     },
     onMessage(m) {
       if (m.type === 'bye') return; // the server is restarting: its closing connection starts the reconnect
@@ -1290,6 +1307,7 @@
         if (m.total) this.files[m.file] = { loaded: m.loaded, total: m.total };
         if (this.on) renderStatus();
       } else if (m.type === 'ready') {
+        if (this.remote) this.showFallback(false);
         this.updateSpeed(); this.ready = true; this.retries = 0; this.lostAt = 0; this.threads = m.threads || 1; this.lanes = m.lanes || 1; this.srvStream = m.stream || 0; this.inflightP = 0; this.models = m.models || null; this.canScore = !!m.score; this.canTrack = !!m.track; this.winBase = -1; if (m.warm) this.costA = m.warm; renderStatus(); this.pump();
       } else if (m.type === 'error') {
         this.failed = true;
@@ -2355,6 +2373,7 @@
     report('overruled', { word: M.disp[p], at: where(p), heardAs: heard || undefined, state: st, stopped: wasStopped, fit: chk && chk.fit, slip: chk && chk.slip, costs: chk && chk.costs, wps: +wordsPerSec().toFixed(2) });
   }
   $('saidBtn').addEventListener('click', () => { if (T.stopped >= 0) overruleWord(T.stopped); });
+  $('fallbackRetry').addEventListener('click', () => ModelMic.retryNow());
   function openWord(p) {
     const st = T.state[p], w = M.where(p);
     const info = st === CORRECT && T.fixed.has(p) ? ['Fixed', 'ok', 'A mistake here (missed or wrong at first), then recited correctly.']

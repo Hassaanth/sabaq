@@ -107,3 +107,12 @@ with ?early=0 in four runs, 7, 8, 8 and 7 with the early check (the first two wi
 
 Gate after W2: engine 100/100, shared-opening 9/9, stress 5 false red flags / 205 of 223 caught / 0 untracked (engine.js is untouched), yaseen 16/16 (the 11 old
 sessions and 5 new; each new one passed 3 runs in a row), qari 9/9, sessions 6/6 with fast22, ws-sess 5/5.
+
+## After W3 ("I said it right", word check calibration, long madds)
+
+Gate after W3: engine 113/113, shared-opening 9/9, stress 5 false red flags / 205 of 223 caught / 0 untracked,
+yaseen 16/16, qari 9/9, sessions 5/5, ws-sess 5/5, phone-perf direct 0.2 / 0.7 / 1.9 s (60/60).
+New: overrule.cjs PASS, score-calib.cjs PASS (FIT 4 / SLIP 12 kept: 0.57% correct words called slip, 0 substitutions
+called fits), sessions-madd 8/8 in 3 runs in a row.
+replay-rec, stops with ?early=0 / with the early check: mwsbhs3gyrya 0/0, mwtreoyk54d7 2/3 (rerun 2/2),
+mwx1nuaixwqm 1/1, mwx1p4zvy7jf 7/5. Totals 10/9 (after W2: 10/11).

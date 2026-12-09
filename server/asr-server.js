@@ -205,13 +205,15 @@ async function run(job, lane) {
   busy[lane] = true; lastServed[lane] = job.ws;
   const t = Date.now();
   let text = '', gap = null, error;
-  let costs, track;
+  let costs, track, extra;
   try {
     // frame-by-frame following: where in the expected words the reciter is now (see trackJob)
     if (job.kind === 'track') {
       const lp = await scorer.logprobs(job.audio), tr = scorer.track(lp, job.win.words, 0, 0.5);
       if (tr) track = { base: job.win.base, w: tr.w, begun: tr.begun, excess: tr.excess };
-    } else if (job.kind === 'score') { if (!scorer) throw new Error('no word check'); const lp = await scorer.logprobs(job.audio); costs = job.windows.map(w => +scorer.cost(lp, w).toFixed(2)); }
+    } else if (job.kind === 'score') { if (!scorer) throw new Error('no word check'); const lp = await scorer.logprobs(job.audio); costs = job.windows.map(w => +scorer.cost(lp, w).toFixed(2));
+      // (the candidate scores, for tests/score-calib.cjs only: see ctc-score.js costX)
+      if (job.extra) extra = job.windows.map(w => { const x = scorer.costX(lp, w); return { c: +x.cost.toFixed(2), nb: +x.nb.toFixed(4), conf: +x.conf.toFixed(4), nf: x.nf }; }); }
     else { const r = await modelFor(job.kind)(job.audio); if (typeof r === 'string') text = r; else { text = r.text; gap = r.gap == null ? null : Math.max(0, r.gap - (job.pad || 0) / 16000); } }
   } catch (e) { error = String((e && e.message) || e); }
   busy[lane] = false;
@@ -219,7 +221,7 @@ async function run(job, lane) {
   stats.jobs++; if (error) { stats.errors++; log('reading failed (' + job.kind + '):', error); } note(job.kind, ms, wait);
   // timings: wait = from the newest audio arriving to the model starting on it; ms = the model's own time;
   // cap = the phone's clock stamp of that audio, sent back so the phone can measure the whole round trip
-  if (job.ws.readyState === 1) job.ws.send(JSON.stringify({ type: 'result', id: job.id, kind: job.kind, seg: job.seg, text, gap, costs, track, whole: job.whole, len: job.len != null ? job.len : job.audio.length - (job.pad || 0), skip: job.skip || undefined, error, ms, wait, cap: job.cap, secs: (job.audio.length - (job.pad || 0)) / 16000 }));
+  if (job.ws.readyState === 1) job.ws.send(JSON.stringify({ type: 'result', id: job.id, kind: job.kind, seg: job.seg, text, gap, costs, extra, track, whole: job.whole, len: job.len != null ? job.len : job.audio.length - (job.pad || 0), skip: job.skip || undefined, error, ms, wait, cap: job.cap, secs: (job.audio.length - (job.pad || 0)) / 16000 }));
   pump();
 }
 loading.then(pump);
@@ -365,7 +367,7 @@ wss.on('connection', (ws, req) => {
     if (head.kind !== 'partial' && queue.filter(j => j.ws === ws && j.kind !== 'partial').length >= MAX_JOBS) {
       stats.dropped++; ws.send(JSON.stringify({ type: 'result', id: head.id, kind: head.kind, seg: head.seg, text: '', error: 'busy' })); return;
     }
-    queue.push({ ws, id: head.id, kind: head.kind, seg: head.seg, whole: head.whole, pad: head.pad || 0, audio, rx: Date.now(), cap: head.cap, windows: head.windows });
+    queue.push({ ws, id: head.id, kind: head.kind, seg: head.seg, whole: head.whole, pad: head.pad || 0, audio, rx: Date.now(), cap: head.cap, windows: head.windows, extra: head.kind === 'score' && head.extra === 1 });
     pump();
   };
   ws.on('close', () => { log('reciter left (' + wss.clients.size + ' open)'); segs.clear(); lives.delete(ws); for (let i = queue.length - 1; i >= 0; i--) if (queue[i].ws === ws) queue.splice(i, 1); });

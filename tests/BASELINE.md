@@ -116,3 +116,15 @@ New: overrule.cjs PASS, score-calib.cjs PASS (FIT 4 / SLIP 12 kept: 0.57% correc
 called fits), sessions-madd 8/8 in 3 runs in a row.
 replay-rec, stops with ?early=0 / with the early check: mwsbhs3gyrya 0/0, mwtreoyk54d7 2/3 (rerun 2/2),
 mwx1nuaixwqm 1/1, mwx1p4zvy7jf 7/5. Totals 10/9 (after W2: 10/11).
+
+## After W4 (the teacher's ladder, 2026-12-09, 8788)
+
+| Check | Before | After W4 |
+|---|---|---|
+| T3 "Stopped" to the qari | 3,059 ms to the status line; the voice itself 3.4-3.5 s | 3,147 ms to the voice (window.__sabaqCues): 3145 3147 3156 3153 3145 |
+| T2 wrong word, then a pause | never (x x x) | 2,549 ms in 1 of 5 (2549 x x x x): unchanged rule, misses allowed |
+| phone-perf direct | 0.2 / 0.7 / 1.9 s | 0.2 / 0.7 / 1.5 s (60/60) |
+
+Gate after W4: engine 116/116, shared-opening 9/9, stress 5 false red flags / 205 of 223 caught / 0 untracked,
+yaseen 16/16, qari 9/9, qari with ?qfix=1 9/9, sessions 5/5, ws-sess 5/5, sessions-teacher 18/18 (6 sessions, 3 runs each).
+run-sess.cjs now fails any session that gets help for a pause ('Take your time', a hint or a prompt) unless the session allows it.

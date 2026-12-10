@@ -21,16 +21,22 @@ const forgiven = m => /favicon\.ico|^https:\/\/([a-z0-9-]+\.)*(quran\.com|quranc
     await ctx.addInitScript({ content: fs.readFileSync(path.join(P, 'tests/fake-mic.js'), 'utf8') + '\n' + fs.readFileSync(path.join(P, 'tests/user-sim.js'), 'utf8') + `
       window.__asrLog = []; window.__simRate = ${S.rate}; window.__simReciter = ${S.reciter || 7};
       localStorage.setItem('sabaq.recognizer2', JSON.stringify('model')); localStorage.setItem('sabaq.surah', ${S.open});
-      localStorage.setItem('sabaq.asrServer', JSON.stringify(${JSON.stringify(ASR)}));` });
+      localStorage.setItem('sabaq.asrServer', JSON.stringify(${JSON.stringify(ASR)}));
+      for (const [k, v] of Object.entries(${JSON.stringify(S.store || {})})) localStorage.setItem('sabaq.' + k, JSON.stringify(v));` });
     const page = await ctx.newPage();
+    // (S.block: requests that fail, e.g. Quran.com's word audio, to test the qari not loading)
+    if (S.block) await page.route(S.block, rt => rt.abort());
     const errs = []; page.on('pageerror', e => errs.push(e.message)); page.on('console', m => { if (m.type() === 'error' && !forgiven(m)) errs.push(m.text()); });
     const cdp = await ctx.newCDPSession(page);
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: +(process.env.SLOW || 4) });
-    await page.goto(process.env.URL || 'http://localhost:5175/index.html', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.goto((process.env.URL || 'http://localhost:5175/index.html') + (S.query ? ((process.env.URL || '').includes('?') ? '&' : '?') + S.query : ''), { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.waitForTimeout(2500);
     const r = await page.evaluate(async ([script, full]) => { __sim.startRecording(); const t0 = performance.now(); await __sim.run(script); const rep = __sim.report(); rep.asr = __asrLog.filter(x => x.kind !== 'partial' && (full || !/^locked|^  suspect/.test(x.text))).map(x => ((x.at - t0) / 1000).toFixed(1) + ' ' + x.kind + ' ' + x.seg + ' ' + (x.text || '')); return rep; }, [S.script, !!process.env.ASRFULL]);
     if (process.env.SHOT) { await page.evaluate(() => { const w = document.querySelector('.w.fx') || document.querySelector('.w.s4'); if (w) w.scrollIntoView({ block: 'center' }); }); await page.waitForTimeout(400); await page.screenshot({ path: process.env.SHOT + '-' + name + '.png' }); }
-    const ok = S.expect(r) && !errs.length;
+    // (no session may get help for a pause unless it is about that: no 'Take your time', no hint, no prompt)
+    const helped = !S.allowHelp && ((r.cues || []).some(c => /^(wait|hint|prompt)$/.test(c.what)) || r.timeline.some(l => /Take your time/.test(l)));
+    if (helped) console.log('  help for a pause was given: ' + JSON.stringify((r.cues || []).filter(c => /^(wait|hint|prompt)$/.test(c.what)).map(c => c.what + '@' + c.t)));
+    const ok = S.expect(r) && !errs.length && !helped;
     n++; if (ok) pass++;
     console.log((ok ? 'PASS ' : 'FAIL ') + name + '  tally ' + r.tally + '  marks ' + JSON.stringify(r.marks));
     if (!ok || process.env.VERBOSE) console.log(r.timeline.filter(l => !/^\S+ Following you · Al-Mulk 67:\d+( · reading…)?  @/.test(l)).slice(0, 60).join('\n'));

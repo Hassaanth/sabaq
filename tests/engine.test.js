@@ -597,6 +597,17 @@ console.log('"I said it right" (overrule)');
   check('an overruled word is CORRECT in the summary', s.correct === (M.pos(36, 83) - M.pos(36, 81)), s);
   check('clone() copies the overruled set', t.clone().overruled.has(p));
 }
+console.log('stuck, and the qari said the word (prompt)');
+{
+  // Yaseen 36:81: words 1-8 said, then silence; the qari says يخلق (word 9) for the reciter
+  const w = words(36, 81, 81), p = M.pos(36, 81) + 8;
+  const t = teacher(36, 81); live(t, w.slice(0, 8));
+  t.prompt(p);
+  check('prompt(p) flags the word, nothing else changes', t.flagged.has(p) && t.prompted.has(p) && t.state[p] === PENDING && t.c === p && t.stopped === -1, { c: t.c - p, st: t.state[p] });
+  live(t, [...w.slice(8), ...words(36, 82, 82)]); t.flush();
+  check('...saying it next leaves it CORRECT, still flagged ("Needed help"), and tracking goes on', t.state[p] === CORRECT && t.flagged.has(p) && t.prompted.has(p) && !t.fixed.has(p) && t.c === M.pos(36, 83) && !t.events.some(e => e.type === 'stop'), { st: t.state[p], c: t.c - M.pos(36, 83) });
+  check('clone() copies the prompted set', t.clone().prompted.has(p));
+}
 {
   const w = words(36, 81, 81), p = M.pos(36, 81) + 8;
   const t = teacher(36, 81); live(t, [...w.slice(0, 8), 'امره', w[9]]); t.flush();

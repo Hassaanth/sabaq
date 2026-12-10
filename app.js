@@ -280,12 +280,17 @@
     if ((v === CORRECT || v === TENTATIVE) && T.fixed.has(p)) v = CORRECT + 10;
     else if (T.flagged.has(p) && p !== T.stopped && (v === UNCLEAR || v === PENDING || v === TENTATIVE)) v = UNCLEAR + 40;
     else if (v === UNCLEAR && T.recalled.has(p)) v = UNCLEAR + 80;
+    else if (v === CORRECT && T.prompted.has(p)) v = CORRECT + 40;
     if (p === T.stopped) v += 20;
+    // (16: memorize mode, the stopped word stays veiled for the try, until the qari says it; 32, 64: stuck before this
+    // word, its place pulses, then the hint)
+    if (p === T.stopped && !Qari.unveiled.has(p) && quranEl.classList.contains('memorize')) v += 160;
+    if (Stuck.step && p === Stuck.c && T.stopped < 0) v += Stuck.step >= 2 ? 640 : 320;
     return v;
   }
   function classFor(v) {
     const f = (v / 10) | 0;
-    return 'w s' + (v % 10) + (f & 2 ? ' stopw' : f & 1 ? ' fx' : '') + (f & 4 ? ' hlp' : '') + (f & 8 ? ' rc' : '');
+    return 'w s' + (v % 10) + (f & 2 ? ' stopw' : f & 1 ? ' fx' : '') + (f & 4 ? ' hlp' : '') + (f & 8 ? ' rc' : '') + (f & 16 ? ' veil' : '') + (f & 32 ? ' cue' : '') + (f & 64 ? ' cue hint' : '');
   }
 
   function anchorOf(view) {
@@ -371,6 +376,10 @@
     const view = P || T, st = $('status'), tx = $('statusText');
     const live = Input.active();
     const locked = view.c >= 0;
+    // (the mic button: 'wait' while Sabaq makes a sound, 'yourturn' while it listens for the reciter's try)
+    const mb = $('micBtn'), sounding = Qari.speaking >= 0 || Date.now() < Qari.soundUntil;
+    mb.classList.toggle('wait', live && sounding);
+    mb.classList.toggle('yourturn', live && !sounding && T.strict && T.stopped >= 0);
     // (one tap, while stopped: the reciter knows they said it right)
     const said = $('saidBtn'), stoppedNow = T.strict && T.stopped >= 0;
     if (said.hidden === stoppedNow) said.hidden = !stoppedNow;
@@ -414,6 +423,14 @@
       else tx.textContent = reading ? 'Heard you. Working out what you recited…' : 'Listening. Start reciting and Sabaq will find where you are.';
       return;
     }
+    if (live && Stuck.step && Stuck.c === T.c) {
+      st.dataset.live = 'on';
+      const w = document.createElement('bdi'); w.className = 'stopword'; w.lang = 'ar'; w.dir = 'rtl'; w.textContent = M.disp[Stuck.c];
+      if (Stuck.step < 3) tx.textContent = Stuck.step === 1 ? 'Take your time.' : 'Take your time. Here is a hint.';
+      else if (Qari.speaking === Stuck.c) tx.replaceChildren(document.createTextNode('Listen to the qari: '), w);
+      else tx.replaceChildren(document.createTextNode('Now say '), w, document.createTextNode(' and carry on.'));
+      return;
+    }
     if (live) { st.dataset.live = 'on'; tx.textContent = 'Following you · ' + where(Math.min(view.c, M.N - 1)) + (reading ? ' · reading…' : ''); return; }
     st.dataset.live = 'off';
     if (!locked) {
@@ -444,22 +461,52 @@
     g.gain.setValueAtTime(0.0001, at);
     g.gain.exponentialRampToValueAtTime(vol, at + 0.012);
     g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-    o.connect(g).connect(a.destination);
+    o.connect(g).connect(outNode(a));
     o.start(at); o.stop(at + dur + 0.02);
   }
+  // ?qfix=1 (the owner's iPhone test, off by default): the qari and the cues go through a media stream into an audio
+  // element, and the audio session is set to play-and-record before the microphone is asked for, so the qari is not
+  // quiet or on the earpiece while the microphone is on (WebKit bug 218012).
+  const QFIX = /[?&]qfix=1/.test(location.search);
+  let qOut = null;
+  function outNode(a) {
+    if (!QFIX || !a.createMediaStreamDestination) return a.destination;
+    if (!qOut) {
+      qOut = a.createMediaStreamDestination();
+      const el = new Audio(); el.srcObject = qOut.stream; el.setAttribute('playsinline', ''); el.play().catch(() => {});
+      qOut.el = el;
+    }
+    if (qOut.el.paused) qOut.el.play().catch(() => {});
+    return qOut;
+  }
+  function qfixSession() { if (QFIX && navigator.audioSession) { try { navigator.audioSession.type = 'play-and-record'; } catch (e) { /* not allowed */ } } }
+  // Every sound Sabaq makes, with when (performance.now()): read by the tests (tests/sessions-teacher.cjs, timing.cjs)
+  const cues = window.__sabaqCues = [];
+  function cue(what, extra) { cues.push(Object.assign({ what, at: performance.now() }, extra)); if (cues.length > 200) cues.shift(); }
   // A low two-note "uh-uh": clearly a stop, without being harsh for a child.
-  function soundStop() { const a = audio(); if (!a) return; const t = a.currentTime + 0.01; tone(a, 311, t, 0.16, 'triangle', 0.35); tone(a, 233, t + 0.19, 0.3, 'triangle', 0.35); }
+  function soundStop() { const a = audio(); if (!a) return; cue('stop'); const t = a.currentTime + 0.01; tone(a, 311, t, 0.16, 'triangle', 0.35); tone(a, 233, t + 0.19, 0.3, 'triangle', 0.35); }
   // A bright rising "ding-ding" for a fixed word.
   function soundFixed() { const a = audio(); if (!a) return; const t = a.currentTime + 0.01; tone(a, 880, t, 0.18, 'sine', 0.25); tone(a, 1318.5, t + 0.12, 0.32, 'sine', 0.22); }
+  // A short soft tick after the qari: "your turn".
+  function soundTurn() { const a = audio(); if (!a) return; cue('turn'); Qari.soundUntil = Date.now() + 200; tone(a, 1046.5, a.currentTime + 0.01, 0.08, 'sine', 0.12); }
+  // A soft low note: moving on after the third try.
+  function soundSoft() { const a = audio(); if (!a) return; cue('soft'); tone(a, 392, a.currentTime + 0.01, 0.35, 'sine', 0.12); }
+  // Two level notes, unlike any other: the qari could not be loaded (the word is shown instead).
+  function soundNoQari() { const a = audio(); if (!a) return; cue('noqari'); Qari.soundUntil = Date.now() + 600; const t = a.currentTime + 0.01; tone(a, 587, t, 0.14, 'square', 0.08); tone(a, 587, t + 0.22, 0.14, 'square', 0.08); }
 
   // ---------------------------------------------------------------- the qari: word-by-word recitation
   // Bundled packs (audio/index.js + audio/sNNN.mp3) cover the demo surahs. Elsewhere it falls back to
   // Quran.com's word audio, which works when the app runs on its own site (not inside claude.ai).
   const pad3 = n => String(n).padStart(3, '0');
   const Qari = {
-    packs: {}, cache: new Map(), speaking: -1, gateUntil: 0, soundUntil: 0, source: null,
-    async buffer(p) {
-      if (this.cache.has(p)) return this.cache.get(p);
+    packs: {}, cache: new Map(), speaking: -1, gateUntil: 0, soundUntil: 0, loading: new Map(),
+    // (one fetch per word at a time: the stop fetches ahead, and the qari then waits for that same fetch)
+    buffer(p) {
+      if (this.cache.has(p)) return Promise.resolve(this.cache.get(p));
+      if (!this.loading.has(p)) this.loading.set(p, this.load(p).finally(() => this.loading.delete(p)));
+      return this.loading.get(p);
+    },
+    async load(p) {
       const a = audio(); if (!a) return null;
       const w = M.where(p), si = w.surah - 1, idx = p - M.surahs[si].start;
       const A = window.SABAQ_AUDIO;
@@ -484,39 +531,63 @@
         return buf;
       } catch (e) { return null; }
     },
-    // Recite word p. While the qari speaks (and a moment after), what the mic hears is ignored,
-    // so the qari's own voice through the speaker is not taken as the reciter's.
-    async play(p, delayMs = 0) {
+    async play(p, delayMs = 0, opts = {}) { return this.playRange(p, p, delayMs, opts); },
+    // Recite words p0..p1 back to back on the audio clock (the lead-in, then the word). While the qari speaks (and a
+    // moment after), what the mic hears is ignored, so the qari's own voice through the speaker is not taken as the
+    // reciter's. A word that cannot be loaded is tried again once after 500 ms; a lead-in that cannot be loaded gives
+    // just the word; the word itself failing gives a distinct cue, and the word is shown instead (returns 'failed').
+    //   opts.after: called once the qari has finished (the "your turn" tick)
+    async playRange(p0, p1, delayMs = 0, opts = {}) {
       const a = audio();
       // ignore the mic from now, while the recording loads
       const before = this.gateUntil;
       this.gateUntil = Math.max(before, Date.now() + delayMs + 1500);
       // "Listen" from now until the qari has finished, so "Your turn" only shows once the reciter can speak
-      this.speaking = p; render(false);
+      this.speaking = p1; render(false);
       const epoch = this.epoch;
-      const buf = await this.buffer(p);
+      const all = []; for (let p = p0; p <= p1; p++) all.push(p);
+      let bufs = await Promise.all(all.map(p => this.buffer(p)));
       if (epoch !== this.epoch) return false; // (stopped while the recording loaded)
-      if (!buf || !a) { this.gateUntil = before; this.speaking = -1; render(false); toast('No qari recording for this word here.', 3000); return false; }
-      if (this.source) { try { this.source.stop(); } catch (e) { /* ended */ } }
-      const src = a.createBufferSource(), g = a.createGain();
-      g.gain.value = 1;
-      src.buffer = buf; src.connect(g).connect(a.destination);
-      const startAt = a.currentTime + delayMs / 1000;
-      src.start(startAt);
-      this.source = src;
-      const listenMs = delayMs + buf.duration * 1000 + 450;
+      if (bufs.some(b => !b) && p0 < p1) bufs = [bufs[bufs.length - 1]];
+      if (!bufs[bufs.length - 1]) {
+        this.gateUntil = Math.max(this.gateUntil, Date.now() + 1500);
+        await new Promise(r => setTimeout(r, 500));
+        if (epoch !== this.epoch) return false;
+        bufs = [await this.buffer(p1)];
+        if (epoch !== this.epoch) return false;
+      }
+      if (!bufs[0] || !a) {
+        this.gateUntil = before; this.speaking = -1; this.unveiled.add(p1); render(false);
+        soundNoQari(); toast('Could not load the qari. The word is shown.', 3500);
+        return 'failed';
+      }
+      this.stopSources();
+      let t = a.currentTime + delayMs / 1000, total = 0;
+      const out = outNode(a), srcs = [];
+      for (const buf of bufs) {
+        const src = a.createBufferSource();
+        src.buffer = buf; src.connect(out); src.start(t);
+        t += buf.duration; total += buf.duration; srcs.push(src);
+      }
+      this.srcs = srcs;
+      cue(bufs.length > 1 ? 'range' : 'qari', { p0: p1 - bufs.length + 1, p1, at: performance.now() + delayMs, end: performance.now() + delayMs + total * 1000 });
+      const listenMs = delayMs + total * 1000 + 450;
       this.gateUntil = Date.now() + listenMs;
+      // the word is shown (memorize mode) as the qari says it
+      this.unveiled.add(p1); render(false);
       // "Your turn" appears exactly when the mic is listening again (timer-based, so it also works if the
       // browser keeps audio muted and never reports the end of playback)
-      const done = () => { if (this.source === src) { this.source = null; this.speaking = -1; render(false); } };
+      const done = () => { if (this.srcs === srcs) { this.srcs = []; this.speaking = -1; render(false); if (opts.after) opts.after(); } };
       setTimeout(done, listenMs + 20);
       return true;
     },
+    srcs: [], unveiled: new Set(),
+    stopSources() { for (const s of this.srcs) { try { s.stop(); } catch (e) { /* ended */ } } this.srcs = []; },
     // Stop at once (the reciter said they were right): the mic listens again now.
     epoch: 0,
     stop() {
       this.epoch++;
-      if (this.source) { try { this.source.stop(); } catch (e) { /* ended */ } this.source = null; }
+      this.stopSources();
       this.speaking = -1; this.gateUntil = Math.min(this.gateUntil, Date.now());
     },
     preload(surahNo) {
@@ -533,16 +604,26 @@
 
   // ---------------------------------------------------------------- teacher mode: after a stop
   // The reciter first gets 3 seconds to find the word themselves. If they say it, it is ticked and they
-  // carry on. If they don't (or say it wrong), the qari recites it; then they repeat the word or the
-  // whole ayah and move on. An attempt still being heard or transcribed when the 3 s end is waited for.
+  // carry on. If they don't (or say it wrong), the qari recites it, then a soft tick says "your turn"; they repeat the
+  // word or the whole ayah and move on. Said wrong again after that, the qari recites the words leading up to it (from
+  // the ayah's start, at most 4 words back) through the word: a reread recues the word. A third wrong try moves on
+  // (the engine's rule). An attempt still being heard or transcribed when the 3 s end is waited for.
+  // (the lead-in to word p: from the ayah's start, at most 4 words back)
+  function leadStart(p) { let s = p; while (s > 0 && s > p - 4 && !M.ayahStart[s]) s--; return s; }
   const Coach = {
     pos: -1, played: false, until: 0, timer: 0, started: 0,
     stop(p, state, to) {
-      if (p !== this.pos || T.stopped !== p) { this.pos = p; this.played = false; this.until = 0; }
+      if (p !== this.pos || T.stopped !== p) {
+        this.pos = p; this.played = false; this.until = 0; Qari.unveiled.delete(p);
+        // the word, and the words before it, are fetched now: the qari is heard as soon as the 3 s are over
+        for (let q = leadStart(p); q <= p; q++) Qari.buffer(q);
+      }
       if (this.until && Date.now() - this.started < 2500) return; // words still being said in the same breath, not a new try
       clearTimeout(this.timer);
-      // a wrong try after the grace, or after the qari already said it: correct at once
-      if (this.played || (this.until && Date.now() > this.started + 300)) { this.until = 0; this.qari(); return; }
+      // a wrong try after the qari already said it: the qari rereads the words before it, through the word
+      if (this.played) { this.until = 0; this.qari(true); return; }
+      // a wrong try after the grace: correct at once
+      if (this.until && Date.now() > this.started + 300) { this.until = 0; this.qari(); return; }
       this.started = Date.now(); this.until = Date.now() + 3000;
       // the stop sound is not the reciter (browser recognition; Sabaq's own mic cancels its echo, and
       // muting it here would cut the reciter's phrase in half)
@@ -550,8 +631,8 @@
       // (went off into another surah before this one was finished: say where they went, and where they should be)
       toast(to != null ? 'Stop. You went into ' + where(to) + '. You were in ' + where(p) + '.'
         : state === MISSED ? 'Stop. A word was skipped. Can you say it?'
-        : state === WRONG ? 'Stop. That word is not right. Can you say it?'
-        : 'Stop. Not quite right. Say it again.', 3000);
+        : state === WRONG ? 'Stop. Try that word again.'
+        : 'Stop. Almost. Say it again.', 3000);
       this.tick();
     },
     tick() {
@@ -569,14 +650,68 @@
       this.timer = setTimeout(() => this.tick(), 150);
       renderStatus();
     },
-    qari() {
+    // the qari says the word (lead: with the words before it); if it cannot be loaded, the word is shown instead and
+    // the next wrong try is treated as the first
+    qari(lead) {
       this.played = true;
       T.letContinue = true; // having heard the word, carrying on with the next words is allowed
-      Qari.play(this.pos, 150);
+      const pos = this.pos, after = () => { if (T.stopped === pos && T.strict) soundTurn(); };
+      Qari.playRange(lead ? leadStart(pos) : pos, pos, 100, { after }).then(r => { if (r === 'failed' && this.pos === pos) this.played = false; });
     },
     waiting() { return this.until > 0 && T.stopped === this.pos; },
     secsLeft() { return Math.max(0, Math.ceil((this.until - Date.now()) / 1000)); },
     reset() { clearTimeout(this.timer); this.pos = -1; this.played = false; this.until = 0; },
+  };
+
+  // ---------------------------------------------------------------- teacher mode: stuck (a long pause, not stopped)
+  // As a teacher waits, then helps (Project LISTEN; the tahfiz judges' 5 s): mid-ayah, after 3 s of silence the
+  // status says "Take your time" and the next word's place pulses (no sound); at 5 s a hint (its first letter in
+  // memorize mode) and the qari rereads the two words before it; at 8 s the qari says the word, which stays marked
+  // "Needed help" (Tracker.prompt). At an ayah's start (a breath between ayahs): 6, 10 and 14 s. One pass per
+  // silence. Silence is measured on the phone (voiced audio at the microphone), so a slow server cannot trigger it.
+  // Never before the first word, at the end of a surah, while stopped, while the qari plays, while a reading is on
+  // its way, or while reconnecting or behind. Sabaq's own microphone only; the setting "Help me when I pause".
+  const Stuck = {
+    step: 0, c: -1, from: 0,
+    enabled() { return T.strict && store.get('helpPause', true) !== false; },
+    clear() {
+      if (!this.step) return;
+      this.step = 0; render(false);
+    },
+    tick() {
+      const now = performance.now(), c = T.c;
+      const ok = this.enabled() && Input.active() && Input.kind === 'model' && ModelMic.on && ModelMic.ready && !ModelMic.paused && !ModelMic.lagging && !ModelMic.retries
+        && !(ModelMic.worker && ModelMic.worker.behind && ModelMic.worker.behind() >= SLOW_SECS)
+        && T.stopped < 0 && c > 0 && c < M.N && T.state[c - 1] !== PENDING && M.surahs[M.sOf[c]].start !== c;
+      if (!ok) { this.from = now; this.c = c; this.clear(); return; }
+      if (c !== this.c) { this.c = c; this.clear(); }
+      const voice = ModelMic.voiceAt || 0;
+      if (voice > this.from) { this.from = voice; this.clear(); }
+      // (waits, without counting it as a new silence: the qari, a reading on its way, words shown ahead of the tracker, a
+      // possible mistake being checked. Not attemptInFlight(): a streamed phrase can stay open through a pause, and the
+      // silence is measured from the voice itself)
+      const MM = ModelMic;
+      if ((P && P.c !== c) || Feed.pending.length || T.qi < T.q.length || Qari.speaking >= 0 || Qari.gated() || MM.suspectAt >= 0
+        || MM.busy || MM.finals.length || MM.pendingFinal.size || MM.judging != null || MM.verifyWait) return;
+      const quiet = now - this.from, th = M.ayahStart[c] ? [6000, 10000, 14000] : [3000, 5000, 8000];
+      if (this.step === 0 && quiet >= th[0]) {
+        this.step = 1; cue('wait', { p: c });
+        for (let q = Math.max(M.surahs[M.sOf[c]].start, c - 2); q <= c; q++) Qari.buffer(q);
+        render(false);
+      } else if (this.step === 1 && quiet >= th[1]) {
+        this.step = 2; cue('hint', { p: c });
+        const sp = spans[c - M.surahs[shown].start];
+        if (sp && M.sOf[c] === shown) { const m = /^.[\u064B-\u065F\u0670\u06D6-\u06ED]*/.exec(M.disp[c]); sp.dataset.hint = m ? m[0] : ''; }
+        const p0 = Math.max(M.surahs[M.sOf[c]].start, c - 2);
+        if (p0 <= c - 1) Qari.playRange(p0, c - 1, 0);
+        render(false);
+      } else if (this.step === 2 && quiet >= th[2]) {
+        this.step = 3; cue('prompt', { p: c });
+        T.prompt(c);
+        Qari.play(c, 0);
+        render(false);
+      }
+    },
   };
   // the reciter is mid-attempt: words on screen not yet settled, or audio still being heard / transcribed
   function attemptInFlight() {
@@ -626,6 +761,7 @@
       else if (e.type === 'swallowed') { if (Input.kind === 'model') ModelMic.recheck(e.pos); }
       else if (e.type === 'recalled') toast('Heard as when you said it was right before: not stopped. ' + M.disp[e.pos] + ' is marked amber.', 3200);
       else if (e.type === 'moveOn') {
+        if (e.auto) soundSoft();
         toast((e.continued ? 'Carrying on. ' : e.auto ? 'Moving on after 3 tries. ' : 'Moving on. ') + M.disp[e.pos] + ' is marked for review.', 3200);
         Coach.reset(); render(false);
       }
@@ -1349,6 +1485,7 @@
       const id = ++this.startId;
       setMic('starting');
       let mic;
+      qfixSession();
       try { mic = navigator.mediaDevices.getUserMedia(MIC); } catch (err) { mic = Promise.reject(err); }
       // (the server: connected to as soon as it is known, while the microphone starts, as before; until it answers,
       // the phrases wait, and the status says so)
@@ -1586,6 +1723,7 @@
       }
       const thr = Math.max(0.006, this.floor * 3);
       const voiced = rms > thr;
+      if (voiced && !Qari.gated()) this.voiceAt = performance.now();
       if (!this.inSpeech) {
         this.pre.push(f); this.preLen += f.length;
         while (this.preLen > 16000 * 0.35) this.preLen -= this.pre.shift().length;
@@ -2203,6 +2341,8 @@
   if (!IN_CLAUDE && chooseKind() === 'model') asrServerReady.then(() => setTimeout(() => ModelMic.init(), 300));
 
   // recogniser choice (type dialog)
+  setInterval(() => Stuck.tick(), 200);
+  { const h = $('helpChk'); if (h) { h.checked = store.get('helpPause', true) !== false; h.addEventListener('change', () => { store.set('helpPause', h.checked); Stuck.clear(); }); } }
   function syncRecSel() { const s = $('recSel'); if (s) s.value = store.get('recognizer2', 'auto'); }
   $('recSel').addEventListener('change', e => { store.set('recognizer2', e.target.value); toast('Speech recognition: ' + e.target.selectedOptions[0].textContent); });
   if (!MODEL_OK) $('recSel').querySelector('option[value="model"]').disabled = true;
@@ -2431,12 +2571,12 @@
       if (recalled) fact(recalled, recalled === 1 ? 'word heard as when you said it was right before (amber), not stopped' : 'words heard as when you said they were right before (amber), not stopped');
       body.append(score, facts);
       const rows = [];
-      for (let p = 0; p < T.state.length; p++) if (T.state[p] === WRONG || T.state[p] === MISSED || T.state[p] === CLOSE || (T.flagged.has(p) && T.state[p] !== CORRECT) || (T.state[p] === UNCLEAR && T.recalled.has(p))) rows.push(p);
+      for (let p = 0; p < T.state.length; p++) if (T.state[p] === WRONG || T.state[p] === MISSED || T.state[p] === CLOSE || (T.flagged.has(p) && T.state[p] !== CORRECT) || T.prompted.has(p) || (T.state[p] === UNCLEAR && T.recalled.has(p))) rows.push(p);
       if (rows.length) {
         const lab = document.createElement('div'); lab.className = 'section-label'; lab.textContent = 'Review';
         const list = document.createElement('div'); list.className = 'mlist';
         for (const p of rows.slice(0, 60)) {
-          const w = M.where(p), st = T.state[p], info = T.flagged.has(p) && st !== WRONG && st !== MISSED && st !== CLOSE ? ['Needed help', 'miss'] : st === UNCLEAR && T.recalled.has(p) ? RECALLED_INFO : STATE_INFO[st];
+          const w = M.where(p), st = T.state[p], info = T.prompted.has(p) && st === CORRECT ? ['Needed help', 'miss'] : T.flagged.has(p) && st !== WRONG && st !== MISSED && st !== CLOSE ? ['Needed help', 'miss'] : st === UNCLEAR && T.recalled.has(p) ? RECALLED_INFO : STATE_INFO[st];
           const b = document.createElement('button'); b.type = 'button'; b.className = 'mrow';
           b.innerHTML = '<span class="ref"></span><span class="wd" lang="ar"></span><span class="pill"></span>';
           b.querySelector('.ref').textContent = w.surah + ':' + w.ayah;

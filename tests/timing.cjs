@@ -10,12 +10,14 @@ const { startProxy } = require('./net-proxy.cjs');
 // ms (median of the moments that came), and how many runs in 5 may miss the moment altogether. Each is the 2026-12-01
 // measurement (tests/BASELINE.md) rounded up to the next 100 ms, except T6, which W1 set: it was 9,032 ms.
 // T2 missed in all 5 runs on 2026-12-01 (a wrong word followed by a pause was not stopped within 12 s).
+// T3 is W4's: from "Stopped" to the qari's voice itself (it was measured to the status line, 3,059 ms, while the
+// audio came 3.4-3.5 s after the stop: the word was fetched only when the 3 s were over; it is now fetched at the stop).
 // T4 and T5 are W2's (were 9,753 ms each): a correction after a stray first word locks in as it is said, and a slip
 // followed by fluent reciting is stopped by the early word check. T5 also has a limit on its slowest run (max).
 const BUDGETS = {
   T1: { budget: 2300, what: 'first word said to the first highlight' },
   T2: { budget: 3000, misses: 5, what: 'wrong word, then a pause: end of the word to "Stopped"' },
-  T3: { budget: 3100, what: '"Stopped" to the qari ("Listen to the qari")' },
+  T3: { budget: 3300, what: '"Stopped" to the qari voice (the audio starting, window.__sabaqCues)' },
   T4: { budget: 4000, what: 'start of a carried-on correction to "Correct" (yaseen fix-now)' },
   T5: { budget: 4500, max: 6000, what: 'wrong word with no pause: end of the word to "Stopped"' },
   T6: { budget: 300, what: 'tap to the microphone request, server lookup stalled' },
@@ -42,7 +44,7 @@ const SESSIONS = {
     take: r => { const c = said(r, '36:81:9-14'); return { T4: c ? since(firstAfter(r.seen, c.at, x => /Correct/.test(x.toast || x.status || '')), c.at) : null }; } },
   // T3: wrong word and the word after it (the stop the yaseen sessions rely on), then the reciter waits for the qari
   qari: { keys: ['T3'], open: 36, script: [...pre, '36:81:10', { until: 'Your turn', max: 16000 }, { pause: 400 }, '36:81:9-14', ...post],
-    take: r => { const w = said(r, '36:82:2-2'), st = firstAfter(r.seen, w.end, x => /Stopped/.test(x.status || '')), q = st && firstAfter(r.seen, st, x => /Listen to the qari/.test(x.status || ''));
+    take: r => { const w = said(r, '36:82:2-2'), st = firstAfter(r.seen, w.end, x => /Stopped/.test(x.status || '')), q = st && ((r.cues || []).find(c => c.what === 'qari' && c.at >= st) || {}).at;
       return { T3: q && q - st }; } },
   // T5: wrong word and straight on, no pause
   nopause: { keys: ['T5'], open: 36, script: [...pre, '36:81:10-14', '36:82:1-6', { pause: 4000 }, { until: 'Your turn', max: 12000 }, { pause: 400 }, '36:81:9-14', ...post],
@@ -81,7 +83,7 @@ async function stalledStart(browser) {
       const ph = await openPhone(browser, { open: S.open });
       let r;
       try {
-        r = await ph.page.evaluate(async script => { await __sim.run(script); return { seen: window.__seen, said: __sim.said, timeline: __sim.report().timeline }; }, S.script);
+        r = await ph.page.evaluate(async script => { await __sim.run(script); return { seen: window.__seen, said: __sim.said, cues: window.__sabaqCues, timeline: __sim.report().timeline }; }, S.script);
         const o = S.take(r); add(o);
         if (process.env.VERBOSE) console.log('run ' + (i + 1) + ' ' + name + ' ' + JSON.stringify(o) + (ph.errs.length ? '  errors: ' + ph.errs.slice(0, 3).join(' | ') : ''));
         if (Object.values(o).some(v => v == null || !isFinite(v)) && process.env.VERBOSE) console.log(r.timeline.slice(0, 50).join('\n'));

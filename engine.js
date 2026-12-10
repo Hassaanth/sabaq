@@ -324,6 +324,7 @@
       // (normalised, no spaces). The same word heard the same way again is "not clearly heard", never a stop.
       this.trust = null;
       this.recalled = new Set(); // words let through that way (shown amber, counted in the summary)
+      this.prompted = new Set(); // words the qari said for a reciter who was stuck on them (prompt): "Needed help"
     }
     clone() {
       const t = new Tracker.__Shell();
@@ -332,7 +333,7 @@
       t.events = []; t.stats = Object.assign({}, this.stats); t.sawBismillah = this.sawBismillah;
       t.strict = this.strict; t.stopped = this.stopped; t.fixed = new Set(this.fixed); t.flagged = new Set(this.flagged);
       t.heardCount = this.heardCount; t.stopHeard = this.stopHeard; t.stopWord = this.stopWord; t.attempts = this.attempts; t.noRewindBefore = this.noRewindBefore; t.letContinue = this.letContinue; t.hint = this.hint; t.stopQ = this.stopQ; t.journal = this.journal.slice();
-      t.overruled = new Set(this.overruled); t.trust = this.trust; t.recalled = new Set(this.recalled);
+      t.overruled = new Set(this.overruled); t.trust = this.trust; t.recalled = new Set(this.recalled); t.prompted = new Set(this.prompted);
       return t;
     }
     setPosition(p) { this.c = p; this.lost = []; this.q = this.q.slice(this.qi); this.qi = 0; this.stopped = -1; this.noRewindBefore = 0; }
@@ -347,7 +348,7 @@
        review. Stopped at p: the stop is over, and the reciter is followed from the next word. */
     overrule(p) {
       if (p < 0 || p >= this.m.N) return;
-      this.state[p] = CORRECT; this.heard.delete(p); this.flagged.delete(p); this.fixed.delete(p); this.recalled.delete(p);
+      this.state[p] = CORRECT; this.heard.delete(p); this.flagged.delete(p); this.fixed.delete(p); this.recalled.delete(p); this.prompted.delete(p);
       this.overruled.add(p);
       const released = this.stopped === p;
       if (released) {
@@ -356,11 +357,17 @@
       }
       this.events.push({ type: 'overruled', pos: p, released });
     }
+    /* The reciter was stuck before word p and the qari said it for them (teacher mode): the word stays marked
+       "Needed help" (flagged), even once it is said right. Nothing else changes: saying it next is followed as usual. */
+    prompt(p) {
+      if (p < 0 || p >= this.m.N) return;
+      this.flagged.add(p); this.prompted.add(p);
+    }
     unlock() { this.c = -1; this.lost = []; }
     reset() {
       this.state.fill(0); this.heard.clear(); this.q = []; this.qi = 0; this.lost = [];
       this.events = []; this.stats = { restarts: 0, selfCorrected: 0, fillers: 0, extras: 0 };
-      this.stopped = -1; this.fixed.clear(); this.flagged.clear(); this.journal = []; this.overruled.clear(); this.recalled.clear();
+      this.stopped = -1; this.fixed.clear(); this.flagged.clear(); this.journal = []; this.overruled.clear(); this.recalled.clear(); this.prompted.clear();
     }
     feed(words) {
       for (const w of words) { const n = norm(w); if (n && !this.m.hesitation.has(n)) { this.q.push(n); this.heardCount++; } }

@@ -47,7 +47,10 @@
       const st = document.getElementById('statusText').textContent.replace(/\s+/g, ' ').slice(0, 70);
       const toast = document.getElementById('toast'); const tt = toast.dataset.show === '1' ? toast.textContent.slice(0, 60) : '';
       const cur = document.querySelector('.w.cur');
-      const line = st + (tt ? '  [' + tt + ']' : '') + (cur ? '  @' + cur.textContent : '');
+      // (memorize mode: whether the stopped word's text can be seen)
+      const sw = document.querySelector('#quran.memorize .w.stopw');
+      const veil = sw ? (getComputedStyle(sw).color === 'rgba(0, 0, 0, 0)' ? '  {veiled}' : '  {shown}') : '';
+      const line = st + (tt ? '  [' + tt + ']' : '') + (cur ? '  @' + cur.textContent : '') + veil;
       if (line !== last) { last = line; log.push(((performance.now() - t0) / 1000).toFixed(1) + 's ' + line); }
     }, 100);
   }
@@ -97,7 +100,11 @@
   }
   function report() {
     clearInterval(rec); rec = null;
-    return { tally: ['nOk', 'nCheck', 'nMiss'].map(id => document.getElementById(id).textContent).join('/'), marks: marks(), timeline: log.slice() };
+    // cues: every sound the app made (window.__sabaqCues), in seconds from the start; said: what was said, likewise
+    const sec = x => +((x - t0) / 1000).toFixed(2);
+    const cues = (window.__sabaqCues || []).filter(c => c.at >= t0).map(c => Object.assign({}, c, { t: sec(c.at), tEnd: c.end != null ? sec(c.end) : undefined }));
+    return { tally: ['nOk', 'nCheck', 'nMiss'].map(id => document.getElementById(id).textContent).join('/'), marks: marks(), timeline: log.slice(),
+      cues, said: said.map(x => ({ what: x.what, t: sec(x.at), tEnd: sec(x.end) })), help: document.querySelectorAll('.w.hlp').length };
   }
   // Highlight lag: recite ayahs straight through and measure, for every word, how long after it was said
   // (end of the word in the audio) the highlight moved past it. Timed on the audio clock.

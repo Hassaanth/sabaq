@@ -140,3 +140,20 @@ recorded in window.__sabaqCues (which lists sounds); it is now kept in __sabaqLe
 sessions-teacher memorize-veil: 3/3 in the first run, 0/3 in the second, 2/3 in a third. The failing lines are the
 first sample after the stop, taken before the span classes or the colour transition caught up with the status line;
 this looks like a timing race in the test, not something W5 touches (not checked against W4 code).
+
+## After W6 (a page that stays smooth, 2026-12-10, 8788)
+
+| Measure | Before W6 (audit) | After W6 |
+|---|---|---|
+| phone-perf direct (lag median / p90 / max) | 0.2 / 0.8 / 2.0 s | 0.3 / 0.8 / 1.5 s (60/60, max jump 2 words; reciting long tasks 5, max 281 ms) |
+| jitter, +200 ms each way, 0-200 ms jitter (`node tests/jitter.cjs`, 6 runs) | highlight froze 4-6 words in 2 of 4 runs | 6/6 pass: p90 1.5-1.9 s, largest jump 2-3 words, 60/60 followed every run |
+| renderNow, Al-Mulk (Al-Mulk 1-5, 4x CPU) | 13-17 ms max | median 0.5 ms, p90 1.9 ms, max 34.5 ms (626 frames) |
+| renderNow, Al-Baqarah 1-5 (`MODE=2:1:5`, 6,116 words, 4x CPU) | 118-125 ms max, median 1.5 ms (2:1:5 could not decode) | median 0.6 ms, p90 2.0 ms, max 21.9 ms (388 frames; surah builds 97-112 ms counted apart) |
+| glide.cjs (Chromium and WebKit) | box 42 px off after a late font; 8,673 px below the view after 'Start here' 2:200 | all pass: within 2 px 29 ms (Chromium) / 74 ms (WebKit) after the font; 0 px and in view after 'Start here' 2:200 + 4 words |
+
+Gate after W6: engine 120/120, shared-opening 9/9, stress 5 false red flags / 205 of 223 caught / 0 untracked,
+yaseen 16/16, qari 9/9, sessions 5/5, ws-sess 5/5. With `?check=1`: yaseen 15/16 then 16/16 (nopause-fast took 25 s to find the place once and passed on the rerun; no check=1 difference was thrown), qari 9/9, sessions 5/5, and no difference thrown in any of them.
+Long-surah mode: user-sim fetches only the part of a chapter file it plays (HTTP range request) for surahs 1-9, so
+`MODE=2:1:5` runs. The renderNow max on Al-Baqarah (21.9 ms) is just over the 20 ms target (one run;
+not profiled further). The 3 surah builds in that run are probably the preview briefly placing الم in another surah that opens with it.
+Step 7 (back-dated fill, resampling in the worklet) was not done.

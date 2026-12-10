@@ -642,5 +642,42 @@ console.log('stuck, and the qari said the word (prompt)');
   check('...the pronoun ه left out (والي for واليه) still stops', i > 0 && y.events.some(e => e.type === 'stop' && e.pos === M.pos(36, 83) + i), { i, ev: y.events.map(e => e.type) });
 }
 
+console.log('Kept counts and touched words (the page redraws and counts only what changed)');
+{
+  // 200 random feeds (right words, skips, wrong words, repeats, jumps, stops in teacher mode, overrules, prompts):
+  // the counts kept as words change equal a full count, a clone carries them, and every word that differs from a
+  // clone's original is in the clone's touched set
+  let seed = 7; const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const full = t => { const k = new Int32Array(6); for (let p = 0; p < t.state.length; p++) k[t.state[p]]++; return k; };
+  const same = (a, b) => a.every((x, i) => x === b[i]);
+  const t = new E.Tracker(M); t.strict = true; t.setPosition(M.pos(36, 1));
+  let ok = true, cloneOk = true, touchOk = true, bad = null;
+  for (let i = 0; i < 200; i++) {
+    const c = t.c >= 0 ? t.c : M.pos(36, 1), r = rnd(10), n = 1 + rnd(5);
+    const right = Array.from({ length: n }, (_, k) => M.keys[Math.min(M.N - 1, c + k)]);
+    let w = right;
+    if (r === 0) w = right.slice(1);                                     // a skipped word
+    else if (r === 1) w = ['كتاب', ...right.slice(1)];                   // a wrong word
+    else if (r === 2) w = [...M.keys.slice(Math.max(0, c - 3), c), ...right]; // going back
+    else if (r === 3) w = words(67, 1 + rnd(20), 1 + rnd(20)).slice(0, 6); // a jump elsewhere
+    if (r === 4 && t.stopped >= 0) t.overrule(t.stopped);
+    if (r === 5) t.prompt(c);
+    const before = t.clone(), base = t.state.slice();
+    t.takeTouched();
+    t.feed(w); if (r === 6) t.flush();
+    const k = full(t);
+    if (!same(k, t.kept)) { ok = false; bad = bad || { i, kept: [...t.kept], full: [...k] }; }
+    const cl = t.clone(); if (!same(cl.kept, k)) cloneOk = false;
+    const tt = t.takeTouched(); t.touched = tt || new Set(); t.all = !tt;
+    if (tt) for (let p = 0; p < base.length; p++) if (base[p] !== t.state[p] && !tt.has(p)) { touchOk = false; bad = bad || { i, p }; break; }
+    if (!same(before.kept, full(before))) cloneOk = false;
+  }
+  check('after 200 random feeds, the kept counts equal a full count', ok, bad);
+  check('...and a clone carries them', cloneOk);
+  check('...and every changed word is in the touched set', touchOk, bad);
+  t.reset();
+  check('reset: all words pending again, and the page is told to redraw everything', t.kept[PENDING] === M.N && t.takeTouched() === null);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

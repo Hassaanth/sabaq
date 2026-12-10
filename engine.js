@@ -325,7 +325,20 @@
       this.trust = null;
       this.recalled = new Set(); // words let through that way (shown amber, counted in the summary)
       this.prompted = new Set(); // words the qari said for a reciter who was stuck on them (prompt): "Needed help"
+      // What changed, so the page redraws and counts only that (77,433 words, a frame at a time):
+      //   kept[st]  how many words are in each state, kept as words change (counts without a walk over the Quran)
+      //   touched   positions whose state or mark changed since the page last took them (takeTouched); a clone
+      //             carries them, so a clone's set covers every word where it can differ from its original
+      //   ver       raised with every change; all: too many touched to list (redraw / compare everything)
+      this.kept = new Int32Array(6); this.kept[PENDING] = mushaf.N;
+      this.touched = new Set(); this.ver = 0; this.all = false;
     }
+    _set(p, st) { const o = this.state[p]; if (o !== st) { this.kept[o]--; this.kept[st]++; this.state[p] = st; } this.touch(p); }
+    touch(p) { this.ver++; if (this.all) return; this.touched.add(p); if (this.touched.size > 4096) { this.all = true; this.touched.clear(); } }
+    // the positions changed since the last call, or null for "everything" (after a reset, or too many to list)
+    takeTouched() { const t = this.all ? null : this.touched; this.touched = new Set(); this.all = false; return t; }
+    /* A word's state, set from outside (the app's second word check): always through here, so kept stays true. */
+    setState(p, st) { this._set(p, st); }
     clone() {
       const t = new Tracker.__Shell();
       t.m = this.m; t.state = this.state.slice(); t.heard = new Map(this.heard);
@@ -334,6 +347,7 @@
       t.strict = this.strict; t.stopped = this.stopped; t.fixed = new Set(this.fixed); t.flagged = new Set(this.flagged);
       t.heardCount = this.heardCount; t.stopHeard = this.stopHeard; t.stopWord = this.stopWord; t.attempts = this.attempts; t.noRewindBefore = this.noRewindBefore; t.letContinue = this.letContinue; t.hint = this.hint; t.stopQ = this.stopQ; t.journal = this.journal.slice();
       t.overruled = new Set(this.overruled); t.trust = this.trust; t.recalled = new Set(this.recalled); t.prompted = new Set(this.prompted);
+      t.kept = this.kept.slice(); t.touched = new Set(this.touched); t.ver = this.ver; t.all = this.all;
       return t;
     }
     setPosition(p) { this.c = p; this.lost = []; this.q = this.q.slice(this.qi); this.qi = 0; this.stopped = -1; this.noRewindBefore = 0; }
@@ -348,7 +362,7 @@
        review. Stopped at p: the stop is over, and the reciter is followed from the next word. */
     overrule(p) {
       if (p < 0 || p >= this.m.N) return;
-      this.state[p] = CORRECT; this.heard.delete(p); this.flagged.delete(p); this.fixed.delete(p); this.recalled.delete(p); this.prompted.delete(p);
+      this._set(p, CORRECT); this.heard.delete(p); this.flagged.delete(p); this.fixed.delete(p); this.recalled.delete(p); this.prompted.delete(p);
       this.overruled.add(p);
       const released = this.stopped === p;
       if (released) {
@@ -361,11 +375,12 @@
        "Needed help" (flagged), even once it is said right. Nothing else changes: saying it next is followed as usual. */
     prompt(p) {
       if (p < 0 || p >= this.m.N) return;
-      this.flagged.add(p); this.prompted.add(p);
+      this.flagged.add(p); this.prompted.add(p); this.touch(p);
     }
     unlock() { this.c = -1; this.lost = []; }
     reset() {
       this.state.fill(0); this.heard.clear(); this.q = []; this.qi = 0; this.lost = [];
+      this.kept.fill(0); this.kept[PENDING] = this.m.N; this.touched.clear(); this.all = true; this.ver++;
       this.events = []; this.stats = { restarts: 0, selfCorrected: 0, fillers: 0, extras: 0 };
       this.stopped = -1; this.fixed.clear(); this.flagged.clear(); this.journal = []; this.overruled.clear(); this.recalled.clear(); this.prompted.clear();
     }
@@ -401,7 +416,7 @@
         if (this.stopped === p) this.stopped = -1;
         this.events.push({ type: 'selfCorrected', pos: p });
       }
-      this.state[p] = st;
+      this._set(p, st);
       if (heard && st !== CORRECT) this.heard.set(p, heard);
       if (st === WRONG || st === MISSED) this.events.push({ type: 'mistake', pos: p, state: st });
     }
@@ -718,7 +733,7 @@
       for (let x = s; x <= c; x++) {
         let e = null;
         if (from >= 0) { for (let i = from; i < J.length; i++) if (J[i].p === x) { e = J[i]; break; } if (!e) continue; }
-        this.state[x] = e ? e.st : PENDING;
+        this._set(x, e ? e.st : PENDING);
         if (e && e.h != null) this.heard.set(x, e.h); else this.heard.delete(x);
         if (e && e.fx) this.fixed.add(x); else this.fixed.delete(x);
         if (e && e.fl) this.flagged.add(x); else this.flagged.delete(x);
@@ -758,7 +773,7 @@
       // A fresh attempt at the word itself (said wrong again) is always corrected again.
       if (again && !attempt && this.heardCount - this.stopHeard < 5) return true;
       this.stopHeard = this.heardCount;
-      this.flagged.add(p);
+      this.flagged.add(p); this.touch(p);
       this.events.push({ type: 'stop', pos: p, state: this.state[p] });
       return true;
     }

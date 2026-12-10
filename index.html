@@ -168,7 +168,19 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; scroll-padding-b
 @keyframes cuePulse { 50% { box-shadow: 0 0 0 .14em color-mix(in srgb, var(--gilt) 45%, transparent); } }
 .memorize .w.hint::before { content: attr(data-hint); color: var(--ink); }
 .w.fx::after { content: "✓"; font-family: var(--f-ui); font-size: .42em; font-weight: 600; vertical-align: super; color: var(--ok); margin-inline-start: .12em; }
-.aya { color: var(--gilt); font-family: var(--f-quran); white-space: nowrap; padding: 0 .08em; }
+.aya { color: var(--gilt); font-family: var(--f-quran); white-space: nowrap; padding: 0 .08em; position: relative; }
+/* an ayah recited clean on your own: a brief glow on its marker (opacity and transform only) */
+.aya.glow::after { content: ""; position: absolute; left: 50%; top: 50%; width: 1.8em; height: 1.8em; margin: -.9em 0 0 -.9em; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--gilt) 40%, transparent) 0, transparent 70%); pointer-events: none; opacity: 0; animation: ayaGlow 1.2s ease-out; }
+@keyframes ayaGlow { 0% { opacity: 0; transform: scale(.4); } 30% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(1.35); } }
+/* a weak spot from earlier sessions (the setting "Mark my weak spots") */
+.w[data-weak]:not(.fx)::after { content: ""; position: absolute; top: .05em; left: 50%; width: .2em; height: .2em; margin-left: -.1em; border-radius: 50%; background: var(--check); opacity: .45; pointer-events: none; }
+.chips { position: relative; height: 0; z-index: 5; }
+.chips .chip { position: absolute; left: 50%; transform: translateX(-50%); top: 4px; display: flex; align-items: center; gap: 4px; max-width: calc(100vw - 32px); width: max-content; background: var(--sheet); border: 1px solid var(--rule); border-radius: 999px; box-shadow: var(--shadow); font-size: var(--t-sm); padding: 2px 4px 2px 14px; }
+.chips .chip[hidden] { display: none; }
+.chips #dueChip:not([hidden]) ~ #drillChip { top: 48px; }
+.chip-go { border: 0; background: none; color: var(--lapis); font: inherit; padding: 8px 0; text-decoration: underline; text-underline-offset: 3px; }
+.chip-x { border: 0; background: none; color: var(--muted); font: inherit; min-width: 36px; min-height: 36px; border-radius: 50%; }
+#drillText { padding: 8px 0; font-variant-numeric: tabular-nums; }
 
 /* memorization mode: what you have not recited yet stays veiled */
 .memorize .w.s0 { color: transparent; background: linear-gradient(var(--veil), var(--veil)) center 58% / calc(100% - .14em) 34% no-repeat; }
@@ -271,6 +283,16 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
 .mrow .ref { font-variant-numeric: tabular-nums; color: var(--muted); font-size: var(--t-sm); }
 .mrow .wd { font-family: var(--f-quran); font-size: 1.3rem; direction: rtl; text-align: end; min-width: 0; }
 .mrow .wd small { font-family: var(--f-ui); font-size: var(--t-xs); color: var(--muted); display: block; direction: ltr; text-align: end; }
+.verdict { margin: 0; font-size: var(--t-base, 1rem); line-height: 1.5; }
+.closing { margin: 0; font-weight: 500; }
+.plist { display: grid; gap: 8px; }
+.prow { border: 1px solid var(--rule); border-radius: 10px; padding: 8px 10px; display: grid; gap: 6px; }
+.phead { display: grid; grid-template-columns: 3.6rem 1fr auto; gap: 10px; align-items: center; }
+.phead .ref { font-variant-numeric: tabular-nums; color: var(--muted); font-size: var(--t-sm); }
+.phead small { color: var(--muted); font-size: var(--t-xs); }
+.phead .wd { font-family: var(--f-quran); font-size: 1.3rem; direction: rtl; }
+.pacts { display: flex; flex-wrap: wrap; gap: 6px; }
+.btn.sm { padding: 6px 12px; font-size: var(--t-xs); }
 .section-label { font-size: var(--t-xs); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 4px 0 -6px; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -304,6 +326,10 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
     </div>
   </div>
   <div class="gutter"><div class="status" id="status" data-live="off" aria-live="polite"><span class="dot"></span><span id="statusText">Loading the Quran text…</span><button class="said" id="saidBtn" type="button" hidden>I said it right</button></div></div>
+  <div class="gutter chips">
+    <div class="chip" id="dueChip" hidden><button class="chip-go" id="dueGo" type="button"></button><button class="chip-x" id="dueX" type="button" aria-label="Dismiss">✕</button></div>
+    <div class="chip" id="drillChip" hidden role="status"><span id="drillText"></span><button class="chip-x" id="drillX" type="button" aria-label="Stop practising this ayah">✕</button></div>
+  </div>
 
   <main id="main">
     <div class="page gutter">
@@ -366,7 +392,7 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
     <div class="dlg-body">
       <p class="hint">The demo is a student reciting Surah Al-Mulk from memory. They skip a word, restart an ayah, slip on a sound and say a wrong word. With teacher mode on, listen for the stop signal, then the tick when they fix it.</p>
       <div class="demo-row"><button class="btn primary" id="demoBtn" type="button">Play the demo</button><button class="btn" id="burujBtn" type="button">Al-Buruj: الجنوب for الجنود</button></div>
-      <p class="hint">In teacher mode a qari recites the correct word after each stop. Then say the word, or the whole ayah, to carry on. Use headphones if you can, so the mic does not pick up the qari.</p>
+      <p class="hint">In teacher mode a qari recites the correct word after each stop. Then say the word, or the whole ayah, to carry on. Use headphones if you can, so the mic does not pick up the qari. Sabaq checks the words, not tajweed.</p>
       <label class="field"><span>Speech recognition</span>
         <select id="recSel">
           <option value="auto">Automatic (best for this device)</option>
@@ -379,6 +405,9 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
       </label>
       <label class="field" style="grid-template-columns: auto 1fr; align-items: center;"><input type="checkbox" id="helpChk" checked><span>Help me when I pause</span>
         <small class="hint" style="grid-column: 1 / -1;">Teacher mode: after a long pause, Sabaq first waits, then gives a hint, then the qari says the word.</small>
+      </label>
+      <label class="field" style="grid-template-columns: auto 1fr; align-items: center;"><input type="checkbox" id="weakChk" checked><span>Mark my weak spots</span>
+        <small class="hint" style="grid-column: 1 / -1;">A faint dot over words you needed help with in earlier sessions. They come back for review 1, 3, 7 and 21 days later.</small>
       </label>
       <div class="field"><span>Words you said were right</span>
         <button class="btn" id="forgetBtn" type="button">Forget my corrections</button>
@@ -402,7 +431,7 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
 
 <script src="quran-data.js?v=65e2e55f"></script>
 <script src="engine.js?v=8aa37a45"></script>
-<script src="app.js?v=1e4efcfb"></script>
+<script src="app.js?v=44c68cb8"></script>
 
 </body>
 </html>

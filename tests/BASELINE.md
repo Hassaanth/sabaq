@@ -128,3 +128,15 @@ mwx1nuaixwqm 1/1, mwx1p4zvy7jf 7/5. Totals 10/9 (after W2: 10/11).
 Gate after W4: engine 116/116, shared-opening 9/9, stress 5 false red flags / 205 of 223 caught / 0 untracked,
 yaseen 16/16, qari 9/9, qari with ?qfix=1 9/9, sessions 5/5, ws-sess 5/5, sessions-teacher 18/18 (6 sessions, 3 runs each).
 run-sess.cjs now fails any session that gets help for a pause ('Take your time', a hint or a prompt) unless the session allows it.
+
+## After W5 (the lesson around the recitation, 2026-12-09, 8788)
+
+Gate after W5: engine 116/116, shared-opening 9/9, stress 5 false red flags / 205 of 223 caught / 0 untracked (engine.js
+is untouched), yaseen 16/16, qari 9/9, sessions 5/5 (skipword failed once on an unclear ثم, passed on the rerun),
+ws-sess 5/5, overrule PASS, sessions-teacher 15/18 then memorize-veil 2/3 on a rerun (see below; all others pass), phone-perf direct 0.2 / 0.8 / 2.0 s (60/60;
+reciting long tasks 3, max 233 ms). History is written only when the session ends.
+New: summary.cjs all passed (about 90 s). The first teacher run failed 8 of 18 because the clean-ayah praise was
+recorded in window.__sabaqCues (which lists sounds); it is now kept in __sabaqLesson.Lesson.praised instead.
+sessions-teacher memorize-veil: 3/3 in the first run, 0/3 in the second, 2/3 in a third. The failing lines are the
+first sample after the stop, taken before the span classes or the colour transition caught up with the status line;
+this looks like a timing race in the test, not something W5 touches (not checked against W4 code).

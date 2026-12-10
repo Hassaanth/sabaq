@@ -53,6 +53,29 @@
   Overrules.build();
   T.trust = Overrules.map;
 
+  // Weak spots, remembered on this phone ('sabaq.history'): { word position: [times it needed work, the day of its
+  // last mistake (ms), clean recitations since] }, at most 2,000 words, the most recent kept. Written only when a
+  // session ends (Finish, Start over, leaving the page), never while reciting. Words the reciter said were right and
+  // words not clearly heard never enter it. Spaced review (Cepeda et al. 2008): a word is due 1, 3, 7 and 21 days
+  // after its last mistake, moving on with each clean recitation once it is due; after 4 it is learned and dropped.
+  const DAY = 864e5, DUE_DAYS = [1, 3, 7, 21];
+  const History = {
+    map: (() => {
+      const v = store.get('history', null), m = new Map();
+      if (v && typeof v === 'object') for (const k of Object.keys(v)) { const p = +k, e = v[k]; if (Number.isInteger(p) && p >= 0 && p < M.N && Array.isArray(e) && e.length === 3 && e.every(Number.isFinite)) m.set(p, e); }
+      return m;
+    })(),
+    dueAt(e) { return e[1] + DUE_DAYS[Math.min(e[2], 3)] * DAY; },
+    isDue(p, now = Date.now()) { const e = this.map.get(p); return !!e && now >= this.dueAt(e); },
+    save() {
+      let a = [...this.map];
+      if (a.length > 2000) { a.sort((x, y) => y[1][1] - x[1][1]); a = a.slice(0, 2000); this.map = new Map(a); }
+      const o = {}; for (const [p, e] of a) o[p] = e;
+      store.set('history', o);
+    },
+  };
+  const weakDots = () => store.get('weakDots', true) !== false;
+
   // ---------------------------------------------------------------- rendering
   let shown = -1, spans = [], lastVis = null, curSpan = null, lastCursor = -2;
 
@@ -237,6 +260,7 @@
     quranEl.classList.toggle('big', su.end - su.start < 120);
     const frag = document.createDocumentFragment();
     spans = new Array(su.end - su.start);
+    const dots = weakDots();
     const one = su.end - su.start <= 160;          // a short surah stays one flowing block
     let sec = null, inSec = 0;
     const newSec = () => { sec = document.createElement('div'); sec.className = 'sec'; frag.append(sec); inSec = 0; };
@@ -246,6 +270,7 @@
       sp.className = 'w s0';
       sp.dataset.p = p;
       sp.textContent = M.disp[p];
+      if (dots && History.map.has(p)) sp.dataset.weak = '';   // a weak spot from earlier sessions: a faint dot
       spans[p - su.start] = sp;
       sec.append(sp, ' '); inSec++;
       if (p + 1 === su.end || M.ayahStart[p + 1]) {
@@ -656,6 +681,8 @@
       this.played = true;
       T.letContinue = true; // having heard the word, carrying on with the next words is allowed
       const pos = this.pos, after = () => { if (T.stopped === pos && T.strict) soundTurn(); };
+      Lesson.helped.add(pos); // the qari gave this word: "Needed help" in the summary
+      if (Lesson.drill && pos >= Lesson.drill.a0 && pos <= Lesson.drill.a1) Lesson.drillMiss();
       Qari.playRange(lead ? leadStart(pos) : pos, pos, 100, { after }).then(r => { if (r === 'failed' && this.pos === pos) this.played = false; });
     },
     waiting() { return this.until > 0 && T.stopped === this.pos; },
@@ -707,7 +734,8 @@
         render(false);
       } else if (this.step === 2 && quiet >= th[2]) {
         this.step = 3; cue('prompt', { p: c });
-        T.prompt(c);
+        T.prompt(c); Lesson.helped.add(c);
+        if (Lesson.drill && c >= Lesson.drill.a0 && c <= Lesson.drill.a1) Lesson.drillMiss();
         Qari.play(c, 0);
         render(false);
       }
@@ -739,6 +767,7 @@
   }
   function handleEvents() {
     for (const e of T.drainEvents()) {
+      Lesson.event(e);
       if (e.type === 'restart' && Date.now() - lastRestartToast > 4000) { lastRestartToast = Date.now(); toast('Repeat noticed. Not counted as a mistake.'); }
       else if (e.type === 'locked') toast('Found you: ' + where(e.pos));
       else if (e.type === 'veered') { veeredAt = e.pos; if (canVibrate()) { try { navigator.vibrate(18); } catch (err) { /* not allowed */ } } }
@@ -771,6 +800,7 @@
       }
       else if (e.type === 'mistake' && !T.strict && canVibrate()) { try { navigator.vibrate(18); } catch (err) { /* not allowed */ } }
     }
+    Lesson.progress();
   }
 
   // ---------------------------------------------------------------- words in
@@ -2342,6 +2372,7 @@
 
   // recogniser choice (type dialog)
   setInterval(() => Stuck.tick(), 200);
+  { const w = $('weakChk'); if (w) { w.checked = weakDots(); w.addEventListener('change', () => { store.set('weakDots', w.checked); if (shown >= 0) { buildSurah(shown); render(false); } }); } }
   { const h = $('helpChk'); if (h) { h.checked = store.get('helpPause', true) !== false; h.addEventListener('change', () => { store.set('helpPause', h.checked); Stuck.clear(); }); } }
   function syncRecSel() { const s = $('recSel'); if (s) s.value = store.get('recognizer2', 'auto'); }
   $('recSel').addEventListener('change', e => { store.set('recognizer2', e.target.value); toast('Speech recognition: ' + e.target.selectedOptions[0].textContent); });
@@ -2532,6 +2563,9 @@
     const hear = document.createElement('button'); hear.className = 'btn'; hear.type = 'button'; hear.textContent = 'Listen';
     hear.addEventListener('click', () => { audio(); Qari.play(p); });
     foot.append(hear);
+    const drill = document.createElement('button'); drill.className = 'btn'; drill.type = 'button'; drill.id = 'drillBtn'; drill.textContent = 'Practise this ayah, 3 clean times';
+    drill.addEventListener('click', () => Lesson.startDrill(p));
+    foot.append(drill);
     const go = document.createElement('button'); go.className = 'btn primary'; go.type = 'button'; go.textContent = 'Start here';
     go.addEventListener('click', () => { T.setPosition(p); P = null; phraseSkip = 0; closeAll(); render(false); toast('Recite from ' + where(p)); });
     foot.append(go);
@@ -2543,37 +2577,228 @@
     if (sp) openWord(+sp.dataset.p);
   });
 
+  // ---------------------------------------------------------------- the lesson around the recitation
+  // (Read Along's report, Reading Coach's five words, Project LISTEN's sparing praise, the tahfiz circle's "more than
+  // 3 mistakes: not memorised yet")
+  //  - this session's words, sorted: on your own, fixed yourself, needed help (the qari gave it, or still a mistake);
+  //    'not clearly heard' and 'marked right by you' are side notes
+  //  - while reciting: an ayah recited clean on your own gets a brief glow on its marker (compositor only), the word
+  //    'Excellent' at most once in 5 such ayahs, and one line when a surah is completed
+  //  - the drill: one ayah, 3 clean times. The count goes up when the cursor reaches the ayah's end with no new mark,
+  //    and goes back to 0 at a mistake. The reciter goes back to its start themselves (the engine's restart)
+  //  - the history (see History) is written when the session ends
+  const ayahStartOf = p => { let s = p; while (s > 0 && !M.ayahStart[s]) s--; return s; };
+  const ayahEndOf = p => { let e = p; while (e + 1 < M.N && !M.ayahStart[e + 1]) e++; return e; };
+  const refOf = p => { const w = M.where(p); return w.surah + ':' + w.ayah; };
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+  const Lesson = {
+    helped: new Set(),               // words the qari gave this session (after a stop, or stuck)
+    saved: new Set(), cleaned: new Set(), // already written to the history this session
+    c: -1, cleanAyahs: 0, done: new Set(), drill: null, dueOff: false, praised: [],
+    sort() {
+      const s = { own: [], fixed: [], help: [], unclear: [], said: [] }, st = T.state;
+      for (let p = 0; p < st.length; p++) {
+        const v = st[p];
+        if (v === PENDING) continue;
+        if (T.overruled.has(p) && v === CORRECT) s.said.push(p);
+        else if (v === UNCLEAR) s.unclear.push(p);
+        else if (this.helped.has(p) || T.prompted.has(p) || v === WRONG || v === MISSED || (T.flagged.has(p) && v !== CORRECT)) s.help.push(p);
+        else if (T.fixed.has(p) || T.flagged.has(p)) s.fixed.push(p);
+        else s.own.push(p);
+      }
+      return s;
+    },
+    // the session's mistakes and clean recitations of due words, into the history (each word once a session)
+    write() {
+      const s = this.sort(), now = Date.now(); let changed = false;
+      for (const p of [...s.fixed, ...s.help]) {
+        if (this.saved.has(p)) continue;
+        this.saved.add(p);
+        const e = History.map.get(p); History.map.delete(p);
+        History.map.set(p, [(e ? e[0] : 0) + 1, now, 0]); changed = true;
+      }
+      for (const p of s.own) {
+        if (this.cleaned.has(p) || T.state[p] !== CORRECT || !History.isDue(p, now)) continue;
+        this.cleaned.add(p);
+        const e = History.map.get(p);
+        if (e[2] + 1 >= 4) History.map.delete(p); else History.map.set(p, [e[0], e[1], e[2] + 1]);
+        changed = true;
+      }
+      if (!changed) return;
+      History.save();
+      if (shown >= 0 && weakDots()) { const su = M.surahs[shown]; for (let p = su.start; p < su.end; p++) { const sp = spans[p - su.start]; if (History.map.has(p)) sp.dataset.weak = ''; else delete sp.dataset.weak; } }
+      this.showDue();
+    },
+    reset() {
+      this.write();
+      this.helped.clear(); this.saved.clear(); this.cleaned.clear(); this.done.clear();
+      this.c = -1; this.cleanAyahs = 0; this.endDrill();
+    },
+    // up to 5 words to practise: this session's, in the order of the text, then weak spots from earlier sessions
+    // (due first, the open surah first, then the most often missed)
+    practise(n = 5) {
+      const s = this.sort(), out = [...s.fixed, ...s.help].sort((a, b) => a - b).slice(0, n), have = new Set(out);
+      if (out.length < n) {
+        const now = Date.now(), key = p => (History.isDue(p, now) ? 2 : 0) + (M.sOf[p] === shown ? 1 : 0);
+        const h = [...History.map.keys()].filter(p => !have.has(p) && !T.overruled.has(p)).sort((a, b) => key(b) - key(a) || History.map.get(b)[0] - History.map.get(a)[0] || History.map.get(b)[1] - History.map.get(a)[1]);
+        out.push(...h.slice(0, n - out.length));
+      }
+      return out;
+    },
+    event(e) {
+      const d = this.drill;
+      if (e.type === 'restart') { this.c = e.to; if (d && e.to <= d.a0 && e.from > d.a0) d.dirty = false; }   // back to the start: a new pass
+      else if (e.type === 'relocated' || e.type === 'locked') this.c = e.pos;   // (found there: an ayah is clean only if all of it was recited)
+      else if (d && (e.type === 'stop' || e.type === 'mistake') && e.pos >= d.a0 && e.pos <= d.a1) this.drillMiss();
+    },
+    progress() {
+      const c = T.c, prev = this.c;
+      this.c = c;
+      if (c < 0 || prev < 0 || c <= prev || c - prev > 60) return;   // (went back, or found somewhere else: nothing recited)
+      for (let p = prev; p < c; p++) if (p + 1 === M.N || M.ayahStart[p + 1]) this.ayahDone(p);
+    },
+    ayahDone(e) {
+      const a0 = ayahStartOf(e), d = this.drill;
+      if (d && e === d.a1) {
+        if (d.dirty) d.n = 0; else d.n++;
+        d.dirty = false;
+        this.showDrill();
+        if (d.n >= 3) { soundFixed(); clearTimeout(d.timer); d.timer = setTimeout(() => { if (this.drill === d) this.endDrill(); }, 6000); }
+      }
+      let clean = true;
+      for (let p = a0; p <= e && clean; p++) clean = T.state[p] === CORRECT && !T.fixed.has(p) && !T.flagged.has(p) && !this.helped.has(p) && !T.overruled.has(p);
+      if (clean) {
+        this.cleanAyahs++;
+        this.praised.push(e); if (this.praised.length > 200) this.praised.shift();   // (for the tests; not a sound, so not in __sabaqCues)
+        if (M.sOf[e] === shown) {
+          const sp = spans[e - M.surahs[shown].start], mk = sp && sp.nextSibling && sp.nextSibling.nextSibling;
+          if (mk && mk.classList && mk.classList.contains('aya') && !mk.classList.contains('glow')) { mk.classList.add('glow'); setTimeout(() => mk.classList.remove('glow'), 1300); }
+        }
+        if (this.cleanAyahs % 5 === 0 && !d) toast('Excellent.', 1800);
+      }
+      const su = M.surahs[M.sOf[e]];
+      if (e + 1 === su.end && !this.done.has(su.n) && T.state[su.start] !== PENDING) { this.done.add(su.n); toast('You have completed Surah ' + su.en + '.', 3500); }
+    },
+    // ---- the drill
+    startDrill(p) {
+      const a0 = ayahStartOf(p), a1 = ayahEndOf(p);
+      this.endDrill();
+      this.drill = { a0, a1, n: 0, dirty: false, timer: 0 };
+      this.reciteFrom(a0, true);
+      this.showDrill();
+      toast('Recite ' + refOf(a0) + ' 3 times without a mistake. Go back to its start yourself each time.', 4200);
+    },
+    drillMiss() { const d = this.drill; if (!d || d.n >= 3) return; d.n = 0; d.dirty = true; this.showDrill(); },
+    showDrill() {
+      const d = this.drill, el = $('drillChip');
+      if (!d) { el.hidden = true; return; }
+      $('drillText').textContent = d.n >= 3 ? 'Excellent: 3 of 3 clean. ' + refOf(d.a0) + ' is yours.' : 'Practise ' + refOf(d.a0) + ': ' + d.n + ' of 3 clean';
+      el.hidden = false;
+    },
+    endDrill() { if (this.drill) clearTimeout(this.drill.timer); this.drill = null; $('drillChip').hidden = true; },
+    // the cursor to the start of p's ayah
+    reciteFrom(p, quiet) {
+      const a0 = ayahStartOf(p);
+      closeAll();
+      Coach.reset(); Qari.stop();
+      if (M.sOf[a0] !== shown) buildSurah(M.sOf[a0]);
+      T.setPosition(a0); P = null; phraseSkip = 0; this.c = a0;
+      render(false);
+      const sp = spans[a0 - M.surahs[shown].start]; if (sp) sp.scrollIntoView({ block: 'center' });
+      if (!quiet) toast('Recite from ' + where(a0));
+    },
+    // ---- review due: one chip, dismissible
+    showDue() {
+      const el = $('dueChip'), now = Date.now(), by = new Map();
+      for (const p of History.map.keys()) if (History.isDue(p, now)) by.set(M.sOf[p], (by.get(M.sOf[p]) || 0) + 1);
+      if (this.dueOff || !by.size) { el.hidden = true; return; }
+      const si = by.has(shown) ? shown : [...by].sort((a, b) => b[1] - a[1])[0][0], n = by.get(si);
+      this.dueSurah = si;
+      $('dueGo').textContent = 'Review due: ' + plural(n, 'weak spot', 'weak spots') + ' in ' + M.surahs[si].en;
+      el.hidden = false;
+    },
+  };
+  window.__sabaqLesson = { get c() { return T.c; }, pos: (s, a) => M.pos(s, a), Lesson, History };
+
+  // a list of words to practise, each with: hear the word, hear it in the phrase, recite from here, and the drill
+  function practiseList(list, why) {
+    const box = document.createElement('div'); box.className = 'plist';
+    for (const p of list) {
+      const row = document.createElement('div'); row.className = 'prow'; row.dataset.p = p;
+      const head = document.createElement('div'); head.className = 'phead';
+      const ref = document.createElement('span'); ref.className = 'ref'; ref.textContent = refOf(p);
+      const wd = document.createElement('span'); wd.className = 'wd'; wd.lang = 'ar'; wd.textContent = M.disp[p];
+      const note = document.createElement('small'); note.textContent = why(p);
+      head.append(ref, note, wd);
+      const acts = document.createElement('div'); acts.className = 'pacts';
+      const act = (cls, label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn sm ' + cls; b.textContent = label; b.addEventListener('click', fn); acts.append(b); };
+      act('p-word', 'Hear the word', () => { audio(); Qari.play(p); });
+      act('p-phrase', 'Hear it in the phrase', () => { audio(); Qari.playRange(Math.max(M.surahs[M.sOf[p]].start, p - 4), p); });
+      act('p-from', 'Recite from here', () => Lesson.reciteFrom(p));
+      act('p-drill', 'Practise this ayah, 3 clean times', () => Lesson.startDrill(p));
+      row.append(head, acts);
+      box.append(row);
+    }
+    return box;
+  }
+  const histWhy = p => { const e = History.map.get(p); return e ? 'needed work ' + plural(e[0], 'time', 'times') + (History.isDue(p) ? ', due for review' : '') : ''; };
+  $('dueGo').addEventListener('click', () => {
+    const si = Lesson.dueSurah, su = M.surahs[si], now = Date.now();
+    const list = [...History.map.keys()].filter(p => p >= su.start && p < su.end && History.isDue(p, now)).sort((a, b) => a - b).slice(0, 5);
+    $('sumDlgTitle').textContent = 'Review due';
+    const body = $('sumBody'); body.replaceChildren();
+    const h = document.createElement('p'); h.className = 'hint'; h.textContent = 'Words you needed help with before. Listen, then recite each ayah once more.';
+    body.append(h, practiseList(list, histWhy));
+    closeAll(); $('sumDlg').showModal();
+  });
+  $('dueX').addEventListener('click', () => { Lesson.dueOff = true; Lesson.showDue(); });
+  $('drillX').addEventListener('click', () => Lesson.endDrill());
+  addEventListener('pagehide', () => Lesson.write());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Lesson.write(); });
+
   // summary
   function openSummary() {
-    const s = counts();
-    const judged = s.ok + s.close + s.wrong + s.missed;
+    Lesson.write();   // (the session ends here: its weak spots are remembered)
+    $('sumDlgTitle').textContent = 'Session summary';
+    const s = Lesson.sort();
+    const judged = s.own.length + s.fixed.length + s.help.length;
     const body = $('sumBody');
     body.replaceChildren();
-    if (!judged && !s.unclear) {
+    if (!judged && !s.unclear.length && !s.said.length) {
       const p = document.createElement('p'); p.className = 'hint';
       p.textContent = 'Nothing recited yet. Tap the mic and start reciting, or watch the demo.';
       body.append(p);
     } else {
-      const acc = judged ? Math.round((s.ok + s.close) / judged * 100) : 100;
       const score = document.createElement('div'); score.className = 'score';
-      score.innerHTML = '<div><b></b><small>accuracy</small></div><div><b></b><small>mistakes</small></div><div><b></b><small>to check</small></div>';
+      score.innerHTML = '<div><b></b><small>on your own</small></div><div><b></b><small>fixed yourself</small></div><div><b></b><small>needed help</small></div>';
       const bs = score.querySelectorAll('b');
-      bs[0].textContent = acc + '%'; bs[1].textContent = s.wrong + s.missed; bs[2].textContent = s.close;
+      bs[0].textContent = s.own.length; bs[1].textContent = s.fixed.length; bs[2].textContent = s.help.length;
+      // a verdict only from enough reciting (30 judged words); no help needed, 1 to 3, more than 3 (not memorised yet)
+      const verdict = document.createElement('p'); verdict.className = 'verdict';
+      if (judged < 30) verdict.textContent = 'Recite a little more for a score.';
+      else {
+        const pct = document.createElement('b'); pct.className = 'pct'; pct.textContent = Math.round(s.own.length / judged * 100) + '% on your own. ';
+        const n = s.help.length;
+        verdict.append(pct, n === 0 ? 'Solid. Ready for the next part.' : n <= 3 ? 'Nearly there. Go over these words, then recite it once more.' : 'Not memorised yet. Listen to the ayahs below and try again.');
+      }
       const facts = document.createElement('div'); facts.className = 'facts';
       const fact = (n, label) => { const sp = document.createElement('span'); const b = document.createElement('b'); b.textContent = n; sp.append(b, ' ' + label); facts.append(sp); };
-      fact(s.ok + s.close + s.unclear, 'words recited');
-      fact(T.stats.restarts, T.stats.restarts === 1 ? 'repeat or restart, not counted against you' : 'repeats or restarts, not counted against you');
-      if (T.fixed.size) fact(T.fixed.size, T.fixed.size === 1 ? 'mistake fixed after a stop or self-correction' : 'mistakes fixed after a stop or self-correction');
-      else if (T.stats.selfCorrected) fact(T.stats.selfCorrected, T.stats.selfCorrected === 1 ? 'mistake you corrected yourself' : 'mistakes you corrected yourself');
-      if (s.unclear) fact(s.unclear, s.unclear === 1 ? 'word the recognizer did not catch, not counted' : 'words the recognizer did not catch, not counted');
-      const said = [...T.overruled].filter(p => T.state[p] === CORRECT).length, recalled = [...T.recalled].filter(p => T.state[p] === UNCLEAR).length;
-      if (said) fact(said, said === 1 ? 'word you marked as said right' : 'words you marked as said right');
+      if (T.stats.restarts) fact(T.stats.restarts, T.stats.restarts === 1 ? 'repeat or restart, not counted against you' : 'repeats or restarts, not counted against you');
+      if (s.unclear.length) fact(s.unclear.length, s.unclear.length === 1 ? 'word not clearly heard, not counted' : 'words not clearly heard, not counted');
+      if (s.said.length) fact(s.said.length, s.said.length === 1 ? 'word you marked as said right' : 'words you marked as said right');
+      const recalled = [...T.recalled].filter(p => T.state[p] === UNCLEAR).length;
       if (recalled) fact(recalled, recalled === 1 ? 'word heard as when you said it was right before (amber), not stopped' : 'words heard as when you said they were right before (amber), not stopped');
-      body.append(score, facts);
+      body.append(score, verdict, facts);
+      const pl = Lesson.practise();
+      if (pl.length) {
+        const lab = document.createElement('div'); lab.className = 'section-label'; lab.textContent = 'Practise these';
+        const mine = new Set([...s.fixed, ...s.help]);
+        body.append(lab, practiseList(pl, p => mine.has(p) ? (s.fixed.includes(p) ? 'fixed yourself' : 'needed help') : histWhy(p)));
+      }
       const rows = [];
       for (let p = 0; p < T.state.length; p++) if (T.state[p] === WRONG || T.state[p] === MISSED || T.state[p] === CLOSE || (T.flagged.has(p) && T.state[p] !== CORRECT) || T.prompted.has(p) || (T.state[p] === UNCLEAR && T.recalled.has(p))) rows.push(p);
       if (rows.length) {
-        const lab = document.createElement('div'); lab.className = 'section-label'; lab.textContent = 'Review';
+        const lab = document.createElement('div'); lab.className = 'section-label'; lab.textContent = 'Every marked word';
         const list = document.createElement('div'); list.className = 'mlist';
         for (const p of rows.slice(0, 60)) {
           const w = M.where(p), st = T.state[p], info = T.prompted.has(p) && st === CORRECT ? ['Needed help', 'miss'] : T.flagged.has(p) && st !== WRONG && st !== MISSED && st !== CLOSE ? ['Needed help', 'miss'] : st === UNCLEAR && T.recalled.has(p) ? RECALLED_INFO : STATE_INFO[st];
@@ -2589,11 +2814,21 @@
         }
         body.append(lab, list);
       }
+      const honest = document.createElement('p'); honest.className = 'hint'; honest.textContent = 'Sabaq checks the words, not tajweed.';
+      // (the last word: something true and specific)
+      const end = document.createElement('p'); end.className = 'closing';
+      const o = s.own.length, f = s.fixed.length;
+      end.textContent = o && f ? 'You recited ' + plural(o, 'word', 'words') + ' on your own, and fixed ' + plural(f, 'mistake', 'mistakes') + ' yourself.'
+        : o ? 'You recited ' + plural(o, 'word', 'words') + ' on your own.'
+        : f ? 'You fixed ' + plural(f, 'mistake', 'mistakes') + ' yourself.'
+        : 'You recited ' + plural(judged + s.said.length + s.unclear.length, 'word', 'words') + ' today. Listen, then try again.';
+      body.append(honest, end);
     }
     closeAll();
     $('sumDlg').showModal();
   }
   $('resetBtn').addEventListener('click', () => {
+    Lesson.reset();
     const at = T.c;
     const strict = T.strict;
     T = new E.Tracker(M); P = null; phraseSkip = 0; Coach.reset(); T.strict = strict; T.trust = Overrules.map;
@@ -2669,4 +2904,5 @@
   setTeacher(store.get('teacher', true) !== false);
   buildSurah(startSurah - 1);
   render(false);
+  Lesson.showDue();
 })();

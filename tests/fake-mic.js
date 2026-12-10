@@ -33,7 +33,9 @@
   };
   window.__fakeQueueEnd = () => queueEnd;
   const cache = {};
-  const decodeUrl = url => (cache[url] = cache[url] || fetch(url).then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b)));
+  // (window.__simRange[url] = n: only the first n bytes of the file, an HTTP range request; a long chapter's file
+  // (Al-Baqarah, 116 MB) cannot be decoded whole, and an MP3 cut at any byte still decodes up to there)
+  const decodeUrl = url => (cache[url] = cache[url] || fetch(url, window.__simRange && window.__simRange[url] ? { headers: { Range: 'bytes=0-' + window.__simRange[url] } } : undefined).then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b)));
   const packs = {};
   async function word(s, a, w) {
     const A = window.SABAQ_AUDIO, Q = window.QURAN;

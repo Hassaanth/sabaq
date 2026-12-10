@@ -38,6 +38,9 @@ const { startProxy, parseNet, notLive } = require('./net-proxy.cjs');
     const r = mode === 'lag' ? await __sim.lag(67, 1, 5, rate) : await __sim.lag(+mode.split(':')[0], +mode.split(':')[1], +mode.split(':')[2], rate);
     r.tally = ['nOk', 'nCheck', 'nMiss'].map(id => document.getElementById(id).textContent).join('/');
     r.words = document.querySelectorAll('.w').length;
+    // (how long each drawing of the page took (app.js renderNow, window.__renderMs), and the fill's timer ticks)
+    const d = (window.__renderMs || []).slice().sort((x, y) => x - y);
+    r.render = d.length ? { n: d.length, median: +d[d.length >> 1].toFixed(2), p90: +d[Math.floor(d.length * 0.9)].toFixed(2), max: +d[d.length - 1].toFixed(1), surahBuild: window.__buildMs } : null;
     return r;
   }, [mode, rate]);
   const long = await page.evaluate(() => window.__long);
@@ -45,7 +48,7 @@ const { startProxy, parseNet, notLive } = require('./net-proxy.cjs');
   // (whether the lag grows: the median of the first and the last quarter of the words, in the order they were said)
   const lags = res.lags.split(' ').map(x => (x === 'x' ? null : +x)), n = lags.length, quarter = a => { const ok = a.filter(x => x != null).sort((x, y) => x - y); return ok.length ? ok[ok.length >> 1].toFixed(1) + 's' : '-'; };
   console.log(JSON.stringify({ surahWords: res.words, lagMedian: res.median, lagP90: res.p90, lagMax: res.max, firstQuarter: quarter(lags.slice(0, n >> 2)), lastQuarter: quarter(lags.slice(n - (n >> 2))),
-    followed: res.followed + '/' + n, tally: res.tally, net: process.env.NET || 'direct',
+    followed: res.followed + '/' + n, jumps: res.jumps, maxJump: res.maxJump, render: res.render, tally: res.tally, net: process.env.NET || 'direct',
     pageLoadLongTasks: loadLong.length + ' (' + sum(loadLong) + ' ms, max ' + Math.max(0, ...loadLong) + ')',
     recitingLongTasks: long.length + ' (' + sum(long) + ' ms total, max ' + Math.max(0, ...long) + ' ms)' }));
   if (process.env.LAGS) console.log(res.lags);

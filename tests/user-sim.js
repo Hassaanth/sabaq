@@ -111,10 +111,13 @@
   async function lag(s, a1, a2, rate = 1) {
     const t = await surah(s), ctx = window.__fakeCtx, passed = new Map(), arrived = new Map();
     // smoothness: how often the highlight jumps over words or goes back
-    let prevCur = -1, jumps = 0, backs = 0;
+    let prevCur = -1, jumps = 0, backs = 0, maxJump = 0;
+    // (a long chapter (Al-Baqarah's file is 116 MB, too big to decode whole): only the part that is played is
+    // fetched, with an HTTP range request; 40 kB a second covers any bitrate up to 320 kbps)
+    if (s <= 9) { window.__simRange = window.__simRange || {}; window.__simRange[t.url] = Math.ceil((t.ayahs[a2][t.ayahs[a2].length - 1][1] / 1000 + 5) * 40000); }
     // (a DOM observer fires the moment the highlight moves; timers are throttled in a background tab)
     const seen = () => { const c = document.querySelector('.w.cur'); const p = c ? +c.dataset.p : -1;
-      if (p >= 0 && prevCur >= 0 && p !== prevCur) { if (p - prevCur >= 2) jumps++; else if (p < prevCur) backs++; }
+      if (p >= 0 && prevCur >= 0 && p !== prevCur) { if (p - prevCur >= 2) jumps++; else if (p < prevCur) backs++; if (p > prevCur) maxJump = Math.max(maxJump, p - prevCur); }
       if (p >= 0) prevCur = p;
       for (let q = p; q >= 0 && !arrived.has(q); q--) arrived.set(q, ctx.currentTime);
       for (let q = p - 1; q >= 0 && !passed.has(q); q--) passed.set(q, ctx.currentTime); };
@@ -132,7 +135,7 @@
     const qq = (a, f) => { const ok = a.filter(x => x != null).sort((x, y) => x - y); return ok.length ? ok[Math.min(ok.length - 1, Math.floor(f * ok.length))].toFixed(2) + 's' : '-'; };
     const ok = lags.filter(x => x != null).sort((x, y) => x - y), q = f => ok.length ? ok[Math.min(ok.length - 1, Math.floor(f * ok.length))].toFixed(1) + 's' : '-';
     return { pace: (lags.length / ((last - first) / 1000 / rate)).toFixed(2) + ' words/s', words: lags.length, followed: ok.length, median: q(0.5), p90: q(0.9), max: q(0.999), lags: lags.map(x => x == null ? 'x' : x.toFixed(1)).join(' '),
-      arriveMedian: qq(arr, 0.5), arriveP90: qq(arr, 0.9), arriveMax: qq(arr, 0.999), early: arr.filter(x => x != null && x < -0.15).length, jumps, backs, arr: arr.map(x => x == null ? 'x' : x.toFixed(2)).join(' ') };
+      arriveMedian: qq(arr, 0.5), arriveP90: qq(arr, 0.9), arriveMax: qq(arr, 0.999), early: arr.filter(x => x != null && x < -0.15).length, jumps, backs, maxJump, arr: arr.map(x => x == null ? 'x' : x.toFixed(2)).join(' ') };
   }
   // position of a word in the whole Quran (first word of ayah a of surah s), from the page's own data
   function M_pos(s, a) { let p = 0; const Q = window.QURAN; for (let k = 0; k < s - 1; k++) for (const ay of Q[k].a) p += ay[0].split(' ').length; for (let k = 0; k < a - 1; k++) p += Q[s - 1].a[k][0].split(' ').length; return p; }

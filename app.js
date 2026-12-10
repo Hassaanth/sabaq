@@ -90,8 +90,16 @@
   fill.className = 'fill'; glide.append(fill);
   const pace = { perLetter: 0.12, p: -1, at: 0, dur: 0, startedAt: 0, frozen: false, w: 0 };
   const FILL_TO = 0.85;
+  // (the fill is drawn by the compositor alone: transform: scaleX() from the right edge, never an animated width,
+  // so it costs no layout or paint while it runs (web.dev: only transform and opacity skip both))
+  const setFill = (f, secs) => {
+    fill.style.transition = secs ? 'transform ' + Math.max(0.05, secs).toFixed(2) + 's cubic-bezier(.3,.6,.5,1)' : 'none';
+    fill.style.transform = 'scaleX(' + f.toFixed(3) + ')';
+  };
+  // how far the fill has come right now (the running transition's value: no layout)
+  const fillNow = () => { const m = /matrix\(([-\d.e]+)/.exec(getComputedStyle(fill).transform); return m ? +m[1] : 0; };
   function startFill(sp) {
-    fill.style.transition = 'none'; fill.style.width = '0'; pace.frozen = false; pace.w = 0;
+    setFill(0); pace.frozen = false; pace.w = 0;
     if (!sp) { pace.p = -1; return; }
     const p = +sp.dataset.p, now = performance.now();
     if (pace.p >= 0 && p === pace.p + 1) {
@@ -103,25 +111,33 @@
     runFill(0, pace.dur);
   }
   function runFill(from, secs) {
-    fill.style.transition = 'none'; fill.style.width = (from * 100).toFixed(1) + '%';
-    void fill.offsetWidth;
-    fill.style.transition = 'width ' + Math.max(0.05, secs).toFixed(2) + 's cubic-bezier(.3,.6,.5,1)';
-    fill.style.width = (FILL_TO * 100) + '%';
+    setFill(from);
+    // (the start value is committed before the transition is set: a style read, not a layout)
+    void getComputedStyle(fill).transform;
+    setFill(FILL_TO, secs);
     pace.startedAt = performance.now(); pace.from = from;
   }
-  // silence (the reciter stopped, or is thinking): the fill waits where it is, and goes on when the voice does
-  setInterval(() => {
-    if (pace.p < 0 || Input.kind !== 'model' || !ModelMic.on) return;
+  // silence (the reciter stopped, or is thinking): the fill waits where it is, and goes on when the voice does.
+  // The timer runs only while Sabaq's microphone is on (fillTimer, from ModelMic.start and stop).
+  let fillTick = 0;
+  window.__fillTicks = 0;   // (for the tests: no ticks with the microphone off)
+  function fillTimer(on) {
+    if (on && !fillTick) fillTick = setInterval(fillWatch, 80);
+    else if (!on && fillTick) { clearInterval(fillTick); fillTick = 0; }
+  }
+  function fillWatch() {
+    window.__fillTicks++;
+    if (!ModelMic.on) { fillTimer(false); return; }
+    if (pace.p < 0 || Input.kind !== 'model') return;
     const quiet = !ModelMic.inSpeech || ModelMic.silence >= 200;
     if (quiet && !pace.frozen) {
-      const gw = glide.getBoundingClientRect().width || 1;
-      pace.w = Math.min(FILL_TO, fill.getBoundingClientRect().width / gw);
-      fill.style.transition = 'none'; fill.style.width = (pace.w * 100).toFixed(1) + '%'; pace.frozen = true;
+      pace.w = Math.min(FILL_TO, fillNow());
+      setFill(pace.w); pace.frozen = true;
     } else if (!quiet && pace.frozen) {
       pace.frozen = false;
       runFill(pace.w, pace.dur * (FILL_TO - pace.w) / FILL_TO);
     }
-  }, 80);
+  }
   let glideAt = null, glideSpan = null;
   function moveGlide(sp) {
     if (sp !== glideSpan) startFill(sp);
@@ -136,8 +152,34 @@
     glide.style.width = w + 'px'; glide.style.height = h + 'px';
     if (jump) { void glide.offsetWidth; glide.style.transition = ''; }
     glide.style.opacity = '1';
-    glideAt = { y };
+    glideAt = { y, x, w, h };
   }
+  // The word moved under the highlight without the cursor moving: the Quran font arrived late (it is wider than
+  // the fallback), a section above it was drawn for the first time (sections use content-visibility, so their
+  // height is a guess until then), or the screen turned. The box is measured again and set there at once.
+  let remeasureQueued = false;
+  function remeasure() {
+    if (remeasureQueued) return;
+    remeasureQueued = true;
+    requestAnimationFrame(() => {
+      remeasureQueued = false;
+      const sp = glideSpan; if (!sp || !sp.isConnected || !glideAt) return;
+      const r = sp.getBoundingClientRect(), q = quranEl.getBoundingClientRect();
+      const x = r.left - q.left, y = r.top - q.top;
+      if (Math.abs(x - glideAt.x) < 0.5 && Math.abs(y - glideAt.y) < 0.5 && Math.abs(r.width - glideAt.w) < 0.5 && Math.abs(r.height - glideAt.h) < 0.5) return;
+      glide.style.transition = 'none';
+      glide.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+      glide.style.width = r.width + 'px'; glide.style.height = r.height + 'px';
+      void glide.offsetWidth; glide.style.transition = '';
+      glideAt = { y, x, w: r.width, h: r.height };
+      if (curSpan && Date.now() - userScrolledAt >= 3500) followCursor(true);
+    });
+  }
+  if (document.fonts) {
+    document.fonts.addEventListener('loadingdone', remeasure);
+    document.fonts.ready.then(remeasure);
+  }
+  const sizeWatch = window.ResizeObserver ? new ResizeObserver(remeasure) : null;
   window.addEventListener('resize', () => { glideAt = null; glideSpan = null; render(false); });
 
   // Live recognisers revise their guesses as you speak and briefly drop a word they had. Progress already
@@ -284,7 +326,9 @@
     }
     glide.style.opacity = '0'; glideSpan = null;
     quranEl.replaceChildren(glide, frag);
-    lastVis = new Int8Array(su.end - su.start).fill(-1);
+    if (sizeWatch) { sizeWatch.disconnect(); for (const s of quranEl.children) if (s !== glide) sizeWatch.observe(s); }
+    lastVis = new Int16Array(su.end - su.start).fill(-1); drawAll = true; band = [-1, -1];
+    progBits = new Uint8Array(su.end - su.start); progN = -1;
     hold.c = -1;
     curSpan = null; lastCursor = -2;
     main.scrollTop = 0;
@@ -311,11 +355,13 @@
     // word, its place pulses, then the hint)
     if (p === T.stopped && !Qari.unveiled.has(p) && quranEl.classList.contains('memorize')) v += 160;
     if (Stuck.step && p === Stuck.c && T.stopped < 0) v += Stuck.step >= 2 ? 640 : 320;
+    // (128: the ayah being recited, a faint band)
+    if (p >= band[0] && p < band[1]) v += 1280;
     return v;
   }
   function classFor(v) {
     const f = (v / 10) | 0;
-    return 'w s' + (v % 10) + (f & 2 ? ' stopw' : f & 1 ? ' fx' : '') + (f & 4 ? ' hlp' : '') + (f & 8 ? ' rc' : '') + (f & 16 ? ' veil' : '') + (f & 32 ? ' cue' : '') + (f & 64 ? ' cue hint' : '');
+    return 'w s' + (v % 10) + (f & 2 ? ' stopw' : f & 1 ? ' fx' : '') + (f & 4 ? ' hlp' : '') + (f & 8 ? ' rc' : '') + (f & 16 ? ' veil' : '') + (f & 32 ? ' cue' : '') + (f & 64 ? ' cue hint' : '') + (f & 128 ? ' ca' : '');
   }
 
   function anchorOf(view) {
@@ -335,20 +381,71 @@
     requestAnimationFrame(go);
     setTimeout(go, 120); // (a background tab gets no animation frames)
   }
+  // Only the words that changed are drawn (a long surah has 6,000 words; a full pass took 120 ms on a slow phone):
+  // the words the tracker touched (T.takeTouched), the words the preview touched (and, when the preview goes, the
+  // words it had drawn), and the few that depend on more than a word's state: the suspect, the stopped word, the
+  // stuck word, the held words before the cursor and the ayah band, before and after. Everything is drawn after
+  // buildSurah, a reset or a change of mode (drawAll). ?check=1 compares the page with a full draw after every
+  // frame and throws on a difference.
+  const CHECK = /[?&]check=1\b/.test(location.search);
+  window.__renderMs = []; window.__buildMs = [];   // (how long each drawing took, and each surah's build, for tests/phone-perf.cjs)
+  let drawAll = true, drawnT = null, drawnView = null, drawnIsT = true, viewOwn = new Set(), drawnFew = [], band = [-1, -1];
+  let progBits = null, progN = -1;
   function renderNow(follow) {
+    const t0 = performance.now();
     if (shown >= 0) T.hint = [M.surahs[shown].start, M.surahs[shown].end]; // (finding your place prefers the open surah)
-    const view = P || T;
+    const view = P || T, isT = view === T;
     const a = anchorOf(view);
-    if (a >= 0 && M.sOf[a] !== shown) buildSurah(M.sOf[a]);
+    // (a new surah: its words are built first; that time is noted apart, in window.__buildMs, and the frame that
+    // builds a surah is not counted as drawing)
+    let built = 0;
+    if (a >= 0 && M.sOf[a] !== shown) { const b0 = performance.now(); buildSurah(M.sOf[a]); built = performance.now() - b0; window.__buildMs.push(Math.round(built)); }
     const su = M.surahs[shown];
     const c = shownCursor(view);
-    for (let p = su.start; p < su.end; p++) {
-      const v = visual(view, p, c), i = p - su.start;
-      if (lastVis[i] !== v) { lastVis[i] = v; spans[i].className = classFor(v); }
+    // which words to draw
+    const tT = T.takeTouched();
+    // (viewOwn: the words drawn from the preview, where it may differ from T; null: not known, so everything is
+    // drawn until the view changes)
+    let all = drawAll || !tT || (T !== drawnT && T !== drawnView) || !viewOwn;
+    const dirty = all ? null : tT;
+    if (view !== drawnView || isT !== drawnIsT) { if (!all) for (const p of viewOwn) dirty.add(p); viewOwn = new Set(); }
+    if (!isT) {
+      const tp = view.takeTouched();
+      if (!tp) { all = true; viewOwn = null; }
+      else if (viewOwn) for (const p of tp) { viewOwn.add(p); if (!all) dirty.add(p); }
+    } else if (all) viewOwn = new Set();
+    // the ayah being recited: a faint band, changed only when the ayah changes
+    let b0 = -1, b1 = -1;
+    if (c >= su.start && c < su.end && view.c >= 0) { b0 = c; while (b0 > su.start && !M.ayahStart[b0]) b0--; b1 = c + 1; while (b1 < su.end && !M.ayahStart[b1]) b1++; }
+    const few = [ModelMic.suspectAt, T.stopped, Stuck.c, b0, b1];
+    if (!all) {
+      for (const p of drawnFew) if (p >= 0) dirty.add(p);
+      for (let p = Math.max(su.start, drawnFew[5]); p < Math.min(su.end, drawnFew[6]); p++) dirty.add(p);   // held words, before
+      for (const p of few) if (p >= 0) dirty.add(p);
+      if (b0 !== band[0] || b1 !== band[1]) { for (let p = Math.max(su.start, band[0]); p < band[1]; p++) dirty.add(p); for (let p = b0; p < b1; p++) dirty.add(p); }
     }
+    band = [b0, b1];
+    const h0 = Math.max(su.start, view.c), h1 = Math.min(su.end, c);
+    if (!all) for (let p = h0; p < h1; p++) dirty.add(p);
+    few.push(h0, h1); drawnFew = few;
+    // how far through the open surah (the line along the top of the dock): kept as words change
+    if (all || progN < 0) { progN = 0; for (let p = su.start; p < su.end; p++) { const nz = T.state[p] !== PENDING ? 1 : 0; progBits[p - su.start] = nz; progN += nz; } }
+    else for (const p of dirty) { const i = p - su.start; if (i < 0 || p >= su.end) continue; const nz = T.state[p] !== PENDING ? 1 : 0; if (nz !== progBits[i]) { progBits[i] = nz; progN += nz ? 1 : -1; } }
+    const draw = p => { const i = p - su.start; if (i < 0 || p >= su.end) return; const v = visual(view, p, c); if (lastVis[i] !== v) { lastVis[i] = v; spans[i].className = classFor(v); } };
+    if (all) for (let p = su.start; p < su.end; p++) draw(p); else for (const p of dirty) draw(p);
+    drawAll = false; drawnT = T; drawnView = view; drawnIsT = isT;
     if (curSpan) curSpan.classList.remove('cur');
     curSpan = null;
     if (c >= su.start && c < su.end) { curSpan = spans[c - su.start]; curSpan.classList.add('cur'); }
+    if (CHECK) for (let p = su.start; p < su.end; p++) {
+      const v = visual(view, p, c), i = p - su.start, want = classFor(v) + (spans[i] === curSpan ? ' cur' : '');
+      if (lastVis[i] !== v || spans[i].className !== want) {
+        const e = 'check=1: word ' + p + ' (' + M.disp[p] + ') drawn "' + spans[i].className + '", a full draw gives "' + want + '"';
+        (window.__checkFail = window.__checkFail || []).push(e);
+        lastVis[i] = v; spans[i].className = want;
+        throw new Error(e);
+      }
+    }
     const g = curSpan && !(T.strict && T.stopped >= 0) ? curSpan : null;
     if (g !== glideSpan || !glideAt) moveGlide(g);   // (measuring the page costs a layout: only when it moved)
     if (follow && curSpan && c !== lastCursor) followCursor();
@@ -356,49 +453,79 @@
     renderTally();
     renderStatus();
     if (Diag.pending) { const d = Diag.pending; Diag.pending = null; d.paint = performance.now() - d.rx; Diag.add(d); }
+    const ms = performance.now() - t0; if (!built && window.__renderMs.length < 20000) window.__renderMs.push(ms);
   }
 
   let userScrolledAt = 0;
   ['wheel', 'touchmove', 'keydown'].forEach(ev => main.addEventListener(ev, () => { userScrolledAt = Date.now(); }, { passive: true }));
-  function followCursor() {
-    if (Date.now() - userScrolledAt < 3500) return;
+  // 'Back to my place': the reader scrolled away and the word being recited is off the screen
+  const backChip = $('backChip');
+  backChip.addEventListener('click', () => { userScrolledAt = 0; backChip.hidden = true; if (curSpan) followCursor(); });
+  let chipQueued = false;
+  function checkChip() {
+    if (chipQueued) return; chipQueued = true;
+    requestAnimationFrame(() => {
+      chipQueued = false;
+      let off = false;
+      if (curSpan && curSpan.isConnected && Date.now() - userScrolledAt < 60000) {
+        const r = curSpan.getBoundingClientRect(), mr = main.getBoundingClientRect();
+        off = r.bottom < mr.top || r.top > mr.bottom;
+      }
+      if (backChip.hidden === off) backChip.hidden = !off;
+    });
+  }
+  main.addEventListener('scroll', () => { if (Date.now() - userScrolledAt < 1000 || !backChip.hidden) checkChip(); }, { passive: true });
+  // A new place (Start here): drawn at once, its section rendered for real before anything is measured (sections
+  // use content-visibility: a section never drawn has a guessed height, and the word would be measured off by
+  // thousands of pixels), then the page goes there and the highlight is set on it.
+  function goTo() {
+    renderQueued = false; renderNow(false);
+    if (!curSpan) return;
+    const sec = curSpan.parentElement; if (sec && sec.classList.contains('sec')) sec.style.contentVisibility = 'visible';
+    userScrolledAt = 0; followCursor(true); glideAt = null; moveGlide(curSpan); remeasure();
+  }
+  function followCursor(now) {
+    if (Date.now() - userScrolledAt < 3500) { checkChip(); return; }
+    if (!backChip.hidden) backChip.hidden = true;
     const r = curSpan.getBoundingClientRect(), mr = main.getBoundingClientRect();
     // The line being recited stays a third of the way down: the page moves up one line at a time, as the reciter
     // reaches each new line (a steady roll, instead of a bigger jump every few lines)
     const y = r.top - mr.top, want = mr.height * 0.34;
     if (Math.abs(y - want) > Math.max(24, r.height * 0.6)) {
       const top = Math.max(0, Math.min(main.scrollHeight - main.clientHeight, main.scrollTop + y - want));
-      if (Math.abs(top - main.scrollTop) > 2) main.scrollTo({ top, behavior: reduceMotion ? 'auto' : 'smooth' });
+      if (Math.abs(top - main.scrollTop) > 2) main.scrollTo({ top, behavior: reduceMotion || now ? 'auto' : 'smooth' });
     }
   }
 
+  // (the tracker keeps the counts as words change: no walk over the 77,433 words)
   function counts() {
-    const s = { ok: 0, close: 0, unclear: 0, wrong: 0, missed: 0 };
-    const st = T.state;
-    for (let p = 0; p < st.length; p++) {
-      const v = st[p];
-      if (v === CORRECT) s.ok++; else if (v === CLOSE) s.close++; else if (v === UNCLEAR) s.unclear++;
-      else if (v === WRONG) s.wrong++; else if (v === MISSED) s.missed++;
-    }
-    return s;
+    const k = T.kept;
+    return { ok: k[CORRECT], close: k[CLOSE], unclear: k[UNCLEAR], wrong: k[WRONG], missed: k[MISSED] };
   }
   function renderTally() {
-    const s = counts();
-    $('nOk').textContent = s.ok + s.close + s.unclear;
-    $('nCheck').textContent = s.close;
-    $('nMiss').textContent = s.wrong + s.missed;
-    // how far through the open surah: the thin line along the top of the dock
-    if (shown >= 0) {
-      const su = M.surahs[shown], st = T.state; let n = 0;
-      for (let p = su.start; p < su.end; p++) if (st[p] !== PENDING) n++;
-      const f = n / Math.max(1, su.end - su.start);
+    const s = counts(), set = (id, v) => { const e = $(id); if (e.textContent !== String(v)) e.textContent = v; };
+    set('nOk', s.ok + s.close + s.unclear);
+    set('nCheck', s.close);
+    set('nMiss', s.wrong + s.missed);
+    // how far through the open surah: the thin line along the top of the dock (progN, kept by renderNow)
+    if (shown >= 0 && progN >= 0) {
+      const su = M.surahs[shown];
+      const f = progN / Math.max(1, su.end - su.start);
       if (f !== renderTally.f) { renderTally.f = f; $('prog').style.transform = 'scaleX(' + f.toFixed(4) + ')'; }
     }
   }
 
   function where(p) { const w = M.where(p); return `${M.surahs[w.surah - 1].en} ${w.surah}:${w.ayah}`; }
+  // The status line is drawn every frame, but written only when what it says changes (it was rewritten 34 times a
+  // second: a style and layout pass each time on a phone)
+  const statusOut = {
+    el: null, tx: null, k: null,
+    get dataset() { const s = this; return { set live(v) { const e = s.el || (s.el = $('status')); if (e.dataset.live !== v) e.dataset.live = v; } }; },
+    set textContent(v) { if (this.k === v) return; this.k = v; (this.tx || (this.tx = $('statusText'))).textContent = v; },
+    replaceChildren(...n) { const k = '\u0001' + n.map(x => x.nodeName + ':' + x.textContent).join('\u0002'); if (this.k === k) return; this.k = k; (this.tx || (this.tx = $('statusText'))).replaceChildren(...n); },
+  };
   function renderStatus() {
-    const view = P || T, st = $('status'), tx = $('statusText');
+    const view = P || T, st = statusOut, tx = statusOut;
     const live = Input.active();
     const locked = view.c >= 0;
     // (the mic button: 'wait' while Sabaq makes a sound, 'yourturn' while it listens for the reciter's try)
@@ -916,7 +1043,11 @@
     const a = T.state, b = C.state;
     // (carrying on after a stop marks the words between "not clearly heard": that is fine to lock in)
     const carried = C.events.some(e => e.type === 'moveOn' && e.continued);
-    for (let p = 0; p < b.length; p++) if (b[p] !== a[p] && b[p] !== CORRECT && !(carried && b[p] === UNCLEAR) && !(opening && p >= opening.from && p < opening.from + 6)) return 0;
+    // (only the words the clone touched can differ: C.touched, a copy of the words T had touched and not yet drawn,
+    // plus every word C marked since; C.all: too many to list, all are compared)
+    const bad = p => b[p] !== a[p] && b[p] !== CORRECT && !(carried && b[p] === UNCLEAR) && !(opening && p >= opening.from && p < opening.from + 6);
+    if (C.all) { for (let p = 0; p < b.length; p++) if (bad(p)) return 0; }
+    else for (const p of C.touched) if (bad(p)) return 0;
     // locked words must have moved the cursor on by as many words
     const ok = Math.max(0, words.length - (C.q.length - C.qi));
     if (opening) return ok;
@@ -1532,7 +1663,7 @@
       }
       if (id !== this.startId) { stream.getTracks().forEach(t => t.stop()); return; } // (stopped, or started again, meanwhile)
       this.stream = stream;
-      this.on = true; this.inSpeech = false; this.buf = []; this.len = 0; this.pre = []; this.preLen = 0; this.run = 0; this.silence = 0;
+      this.on = true; this.inSpeech = false; this.buf = []; this.len = 0; this.pre = []; this.preLen = 0; this.run = 0; this.silence = 0; fillTimer(true);
       this.frame = []; this.recent = []; this.frames = 0; this.level = 0; this.rebuilt = false; this.pausedBy = { track: false, ctx: false }; this.paused = false;
       this.watchTrack(stream);
       const ok = await this.connect(a, stream);
@@ -1698,7 +1829,7 @@
       this.startId++; // (a start still waiting for the microphone is cancelled: it stops what it is given)
       if (this.inSpeech) this.endSegment();
       Rec.flush();
-      this.on = false; this.paused = false; this.pausedBy = { track: false, ctx: false };
+      this.on = false; this.paused = false; this.pausedBy = { track: false, ctx: false }; fillTimer(false);
       clearTimeout(this.watch); clearTimeout(this.muteTimer);
       this.unhook();
       $('micBtn').dataset.hear = '0';
@@ -1848,6 +1979,26 @@
     // skip: the reading covers only the end of a long phrase (the server reads its last 6 s): it is placed where it
     // joins the words already locked in (at least two of them found in it), or not used
     // len: how much of the phrase's audio the reading heard (samples), for the early word check
+    // A 5 s window that cannot be joined to the words locked in (a slow, jittery link: the readings in between came
+    // late or not at all) still keeps the highlight moving, as a preview only, when at least 3 of its words in a row
+    // match the words expected next, at one place only within the next 12. Nothing locks in from it (the whole
+    // reading asked for meanwhile decides, as before), and it never moves the highlight back.
+    loosePreview(words) {
+      if (T.c < 0 || T.stopped >= 0 || T.c >= M.N || words.length < 3) return;
+      const same = (a, b) => a === b || E.sim(a, b) >= 0.7;
+      const places = new Map();   // (where the window sits on the text, T.c + k - i: its longest run of matches)
+      for (let k = 0; k < 12 && T.c + k < M.N; k++) for (let i = 0; i < words.length; i++) {
+        let m = 0; while (i + m < words.length && T.c + k + m < M.N && same(words[i + m], M.keys[T.c + k + m])) m++;
+        if (m >= 3) { const d = T.c + k - i, e = T.c + k + m; if (!places.has(d) || places.get(d) < e) places.set(d, e); }
+      }
+      if (places.size !== 1) return;
+      const end = Math.min(M.N, [...places.values()][0]), view = P || T;
+      if (end <= view.c || end - T.c > 14) return;
+      const Q = T.clone(); Q.strict = false; Q.feed(M.keys.slice(T.c, end));
+      if (Q.c <= view.c || Q.events.some(e => e.type === 'stop' || e.type === 'mistake')) return;
+      if (window.__asrLog) window.__asrLog.push({ kind: 'live', seg: this.seg, at: performance.now(), text: 'unjoined window: preview to ' + Q.c + ' (was ' + view.c + ')' }); // dev-only
+      P = Q; render();
+    },
     live(text, seg, whole, gap, skip, len) {
       if (seg <= this.judgedSeg) return;
       const all = E.tokenize(text), tail = whole ? null : all[all.length - 1] || null;
@@ -1877,7 +2028,7 @@
           const B = A.prev;
           for (let i = B.length; i >= Math.max(2, B.length - 4); i--) { const j = ends(B.slice(0, i), false); if (j >= 0) { words = B.slice(0, i).concat(words.slice(j)); skip = 0; break; } }
           // (not even that: the server is asked to read the whole phrase once, not again until that reading came back)
-          if (skip) { const key = A.locked.length + '/' + A.fulls; if (A.askedFull !== key) { A.askedFull = key; this.wantFull = seg; } return; }
+          if (skip) { const key = A.locked.length + '/' + A.fulls; if (A.askedFull !== key) { A.askedFull = key; this.wantFull = seg; } this.loosePreview(words); return; }
           A.prev = words;
         }
       } else { A.prev = words; A.fulls++; }
@@ -2089,7 +2240,7 @@
       const fits = !!wc && wc.fit <= SCORE_FIT && T.state[p] === UNCLEAR && T.heard.get(p) === heard && T.stopped !== p;
       if (window.__asrLog) window.__asrLog.push({ kind: 'judge', seg: this.seg, at: performance.now(), text: 'word check again at ' + M.disp[p] + ' (written ' + heard + ', ' + (n / 16000).toFixed(1) + ' s): ' + (wc ? 'fit ' + wc.fit + ' slip ' + wc.slip : 'no answer') + (fits ? ' -> said' : ' -> stays not clearly heard') }); // dev-only
       if (wc) report('check', { word: M.disp[p], at: where(p), fit: wc.fit, slip: wc.slip, decided: fits ? 'said' : 'unclear', again: 1, ms: wc.ms });
-      if (fits) { T.state[p] = CORRECT; T.heard.delete(p); render(false); }
+      if (fits) { T.setState(p, CORRECT); T.heard.delete(p); render(false); }
     },
     // the last word check, if it was on word p and recent (for the server log: see report('stop'), report('overruled'))
     checkOf(p) { const c = this.lastCheck; return c && c.p === p && performance.now() - c.at < 30000 ? c : null; },
@@ -2419,7 +2570,7 @@
     closeAll();
     T = new E.Tracker(M); P = null; phraseSkip = 0; Coach.reset();
     T.strict = teachBtn.getAttribute('aria-pressed') === 'true';
-    lastVis && lastVis.fill(-1);
+    lastVis && lastVis.fill(-1); drawAll = true;
     const a = n => clean(85, n);
     const slip = a(17).slice(); slip[slip.length - 1] = 'الجنوب';   // جنوب instead of جنود
     playPhrases([a(12), a(13), a(14), a(15), a(16), { w: slip, afterQari: true }, ['الجنود'], a(18), a(19)]);
@@ -2429,7 +2580,7 @@
     closeAll();
     T = new E.Tracker(M); P = null; phraseSkip = 0; Coach.reset();
     T.strict = teachBtn.getAttribute('aria-pressed') === 'true';
-    lastVis && lastVis.fill(-1);
+    lastVis && lastVis.fill(-1); drawAll = true;
     const a1 = clean(67, 1), a2 = clean(67, 2), a3 = clean(67, 3), a4 = clean(67, 4), a5 = clean(67, 5);
     const k = a1.indexOf('كل');
     const skip = a1.filter((w, i) => i !== k);                               // "...wa huwa 'ala shay'in qadir": kulli skipped
@@ -2567,7 +2718,7 @@
     drill.addEventListener('click', () => Lesson.startDrill(p));
     foot.append(drill);
     const go = document.createElement('button'); go.className = 'btn primary'; go.type = 'button'; go.textContent = 'Start here';
-    go.addEventListener('click', () => { T.setPosition(p); P = null; phraseSkip = 0; closeAll(); render(false); toast('Recite from ' + where(p)); });
+    go.addEventListener('click', () => { T.setPosition(p); P = null; phraseSkip = 0; closeAll(); goTo(); toast('Recite from ' + where(p)); });
     foot.append(go);
     closeAll();
     $('wordDlg').showModal();
@@ -2861,7 +3012,7 @@
     T.strict = on;
     if (!on) T.stopped = -1;
     store.set('teacher', on);
-    if (shown >= 0) render(false);
+    drawAll = true; if (shown >= 0) render(false);
   }
   teachBtn.addEventListener('click', () => {
     audio();
@@ -2874,6 +3025,7 @@
     memBtn.setAttribute('aria-pressed', String(on));
     quranEl.classList.toggle('memorize', on);
     store.set('memorize', on);
+    drawAll = true; if (shown >= 0) render(false);
   }
   memBtn.addEventListener('click', () => {
     const on = memBtn.getAttribute('aria-pressed') !== 'true';

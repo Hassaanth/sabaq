@@ -127,10 +127,12 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; scroll-padding-b
 .quran .sec + .sec { margin-top: .2em; }
 
 .w { position: relative; z-index: 1; color: var(--pending); border-radius: .28em; padding: 0 .07em; transition: color .25s ease-out, background-color .25s ease-out; cursor: pointer; text-decoration-skip-ink: none; }
+/* the ayah being recited: a faint band (state colours, set below, win) */
+.w.ca:where(:not(.cur)) { background-color: color-mix(in srgb, var(--cursor-bg) 55%, transparent); }
 /* the reading light: glides under the word you are on */
 .glide { position: absolute; left: 0; top: 0; z-index: 0; border-radius: .3em; background: var(--cursor-bg); box-shadow: inset 0 -.11em 0 var(--gilt); pointer-events: none; opacity: 0; transition: transform .16s cubic-bezier(.25,.8,.3,1), width .16s cubic-bezier(.25,.8,.3,1), height .16s, opacity .18s ease-out; will-change: transform, width; }
 /* the word being said fills in from the right at the reciter's pace (karaoke) */
-.glide .fill { position: absolute; top: 0; bottom: .11em; right: 0; width: 0; border-radius: inherit; background: var(--cursor-fill); }
+.glide .fill { position: absolute; top: 0; bottom: .11em; right: 0; width: 100%; border-radius: inherit; background: var(--cursor-fill); transform: scaleX(0); transform-origin: right; will-change: transform; }
 @media (prefers-reduced-motion: reduce) { .glide { transition: opacity .2s; } .glide .fill { display: none; } }
 .memorize .glide { opacity: 0 !important; }
 @media (hover: hover) { .w:hover { background: var(--veil); } }
@@ -166,6 +168,9 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; scroll-padding-b
 .chips .chip { position: absolute; left: 50%; transform: translateX(-50%); top: 4px; display: flex; align-items: center; gap: 4px; max-width: calc(100vw - 32px); width: max-content; background: var(--sheet); border: 1px solid var(--rule); border-radius: 999px; box-shadow: var(--shadow); font-size: var(--t-sm); padding: 2px 4px 2px 14px; }
 .chips .chip[hidden] { display: none; }
 .chips #dueChip:not([hidden]) ~ #drillChip { top: 48px; }
+/* the reader scrolled away and the word being recited is off the screen */
+.backchip { position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%); z-index: 6; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--lapis); box-shadow: var(--shadow); font: inherit; font-size: .9rem; padding: 8px 16px; min-height: 40px; }
+.backchip[hidden] { display: none; }
 .chip-go { border: 0; background: none; color: var(--lapis); font: inherit; padding: 8px 0; text-decoration: underline; text-underline-offset: 3px; }
 .chip-x { border: 0; background: none; color: var(--muted); font: inherit; min-width: 36px; min-height: 36px; border-radius: 50%; }
 #drillText { padding: 8px 0; font-variant-numeric: tabular-nums; }
@@ -339,6 +344,7 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
   </main>
 
   <footer class="dock gutter">
+    <button class="backchip" id="backChip" type="button" hidden>Back to my place</button>
     <div class="toast" id="toast" data-show="0" role="status"></div>
     <div class="prog" aria-hidden="true"><i id="prog"></i></div>
     <div class="dock-in">

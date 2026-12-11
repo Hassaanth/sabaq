@@ -5,6 +5,8 @@
 //     '67:1'      the whole ayah          '67:2:1-4'  words 1-4 of 67:2       '67:3:5'  word 5 only
 //     {pause: ms} silence (thinking, stuck, waiting for the qari)   {tap: true} tap the mic (stop / start)
 //     {until: 'text', max: ms}  wait until the status line contains text (e.g. 'Your turn')
+//       heard: true  ...or it already did while the last words were being said (a stop that came mid-phrase: the
+//                    reciter heard it, finishes the phrase, and reacts at once instead of waiting in silence)
 // It records what the app shows over time: status line, toasts, highlighted word, marks.
 (function () {
   const timings = {};
@@ -58,7 +60,7 @@
     }, 100);
   }
   function note(text) { log.push(((performance.now() - t0) / 1000).toFixed(1) + 's >>> ' + text); }
-  let lastEnd = null;
+  let lastEnd = null, sayFrom = 0;
   // what was said, and when (performance.now() of its first and last sample), for timing tests: __sim.said
   const said = [], marks0 = {};
   const toPerf = x => performance.now() + (x - window.__fakeCtx.currentTime) * 1000;
@@ -76,6 +78,7 @@
       if (it.net) { note('(the network: ' + it.net + ')'); marks0['net-' + it.net] = performance.now(); await window.__net(it.net); continue; }
       if (it.until) {
         note('(waits for "' + it.until + '")');
+        if (it.heard && log.slice(sayFrom).some(l => !/>>>/.test(l) && l.includes(it.until))) { note('(it came while the last words were said)'); continue; }
         const end = performance.now() + (it.max || 15000);
         while (performance.now() < end && !document.getElementById('statusText').textContent.includes(it.until)) await new Promise(r => setTimeout(r, 100));
         continue;
@@ -83,7 +86,7 @@
       const t = await surah(it.s);
       const [w1, w2] = it.w || [1, window.QURAN[it.s - 1].a[it.a - 1][0].split(' ').length];
       const [from, to] = cut(t, it.s, it.a, w1, w2);
-      note('says ' + it.s + ':' + it.a + (it.w ? ' words ' + w1 + '-' + w2 : ''));
+      note('says ' + it.s + ':' + it.a + (it.w ? ' words ' + w1 + '-' + w2 : '')); sayFrom = log.length;
       // a person who skips or swaps a word still finishes the word before it: a short natural gap at a jump
       const jump = lastEnd != null && Math.abs(from - lastEnd) > 40;
       await __play([...(jump ? [{ silence: 120 }] : []), { url: t.url, from, to, rate: it.rate || window.__simRate || 1 }]);

@@ -157,3 +157,22 @@ Long-surah mode: user-sim fetches only the part of a chapter file it plays (HTTP
 `MODE=2:1:5` runs. The renderNow max on Al-Baqarah (21.9 ms) is just over the 20 ms target (one run;
 not profiled further). The 3 surah builds in that run are probably the preview briefly placing الم in another surah that opens with it.
 Step 7 (back-dated fill, resampling in the worklet) was not done.
+
+## After the director's review fixes (2026-12-10, the merged server code on port 8789)
+
+The early stop for a slip said without a pause came back: the swallowed-letters rule had been given every word of the
+phrase, so خلق said right earlier in 36:81 counted as يخلق with a letter left out (W3 + W2). T5 was 12,015-12,222 ms;
+now 4336 4098 4376 4208 4129 (median 4,208). One more early check is allowed, once, after an 'unsure' from the scores
+(one run in 5 gave slip 7.81, early, and waited 12 s).
+
+Gate: engine 120/120, shared-opening 9/9, stress 5 false red flags / 205 of 223 caught / 0 untracked, demo-lesson (new)
+all passed, summary all passed, overrule PASS, yaseen 15/16 (slip-then-fix: see below; 6/6 in a rerun of it and
+slip-carry-on, 3 each), qari 9/9, teacher 18/18 (memorize-veil 3/3 there and 7/7 alone), sessions 4/5 (skipayah: a
+page error net::ERR_NAME_NOT_RESOLVED; 5/5 on the rerun), ws-sess 5/5, phone-perf 0.2 / 0.8 / 1.9 s (60/60),
+timing T1 2,279 / T2 2,466 (4 of 5 missed, allowed) / T3 3,142 / T4 2,334 / T5 4,208 / T6 15 ms, all PASS, replay-rec
+stops early off / on: mwsbhs3gyrya 0/0, mwtreoyk54d7 2/2, mwx1nuaixwqm 2/1, mwx1p4zvy7jf 7/5.
+
+slip-then-fix: with the early stop working again, "Stopped" comes while the simulated reciter is still saying the
+words after the slip; it then waited 8 s in silence for a "Stopped" already gone, and that silence brought the help
+for a pause (W4), which no session may get. The reciter now reacts at the end of the words it was saying
+(`until: 'Stopped', heard: true` in tests/user-sim.js).

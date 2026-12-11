@@ -32,7 +32,10 @@ module.exports = {
   'slip-carry-on': { open: 36, rate: 1, script: [...slip, '36:82', '36:83', { pause: 4000 }, { tap: true }],
     expect: r => stops(r) === 1 && marked(r).length === 1 && marked(r)[0] === 'يَخْلُقَ' },
   // the wrong word and straight on, stopped there, then the word and on (words said on their way are not a try)
-  'slip-then-fix': { open: 36, rate: 1, script: [...slip, { until: 'Stopped', max: 8000 }, { pause: 500 }, '36:81:9-14', ...post], expect: fixed },
+  // (the early stop comes while the words after the slip are still being said: the reciter, who heard it, reacts at
+  // the end of them, rather than waiting 8 s in silence for a "Stopped" that has come and gone; that silence brought
+  // the help for a pause, "Take your time", which no session may get unless it is about that)
+  'slip-then-fix': { open: 36, rate: 1, script: [...slip, { until: 'Stopped', max: 8000, heard: true }, { pause: 500 }, '36:81:9-14', ...post], expect: fixed },
   // clean recitation with the shortest pauses: never stopped, nothing marked
   'nopause-alafasy': nopause(7), 'nopause-husary': nopause(6), 'nopause-fast': nopause(7, 1.5),
 };

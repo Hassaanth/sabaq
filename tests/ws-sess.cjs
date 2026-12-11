@@ -33,4 +33,5 @@ const T = [
     await ctx.close();
   }
   console.log(pass + '/' + T.length + ' passed'); await b.close();
+  if (pass !== T.length) process.exitCode = 1;   // (a queue that trusts exit codes must see a failed session)
 })();

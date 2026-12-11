@@ -17,7 +17,7 @@ WORKDIR /app
 COPY server/package.json server/
 RUN cd server && npm install --omit=dev --no-audit --no-fund
 COPY index.html app.js engine.js quran-data.js asr-worker.js coi-sw.js ./
-COPY server/asr-server.js server/ctc-score.js server/
+COPY server/asr-server.js server/ctc-score.js server/notify.js server/
 COPY --from=model /m/model.int8.onnx /m/tokens.txt server/models/pc/
 ENV PORT=7860 HF_CACHE=/tmp/sabaq-hf-cache
 EXPOSE 7860

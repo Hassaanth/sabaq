@@ -42,7 +42,7 @@ const S = {
   // memorize mode: the stopped word stays veiled during the 3 s try, and is shown once the qari says it
   'memorize-veil': { open: 36, rate: 1, store: { memorize: true }, script: [...pre, { until: 'Your turn', max: 15000 }, { pause: 400 }, '36:81', ...post],
     expect: r => { const tr = r.timeline.filter(l => /Say the word yourself/.test(l)), after = r.timeline.filter(l => /Listen to the qari|Your turn/.test(l));
-      return why(r, tr.length > 0 && tr.every(l => /\{veiled\}/.test(l)) && after.some(l => /\{shown\}/.test(l)) && fixed(r)); } },
+      return why(r, tr.length > 0 && tr.every(l => /\{veiled\}/.test(l)) && after.some(l => /\{shown\}/.test(l)) && !r.timeline.some(l => /\{suspect shown\}/.test(l)) && fixed(r)); } },
 };
 const n = +(process.env.REPEAT || 3);
 module.exports = {};

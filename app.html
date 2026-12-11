@@ -158,7 +158,7 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; scroll-padding-b
 .w.fx { color: var(--ok); background: var(--ok-bg); border-radius: .25em; box-shadow: inset 0 -.1em 0 var(--miss); }
 .w.hlp, .w.hlp.cur { color: var(--miss); background: var(--miss-bg); text-decoration: none; border-radius: .25em; }
 /* memorize mode: the stopped word stays veiled (red outline, no text) for the try, and is shown when the qari says it */
-.memorize .w.veil, .memorize .w.veil.cur { color: transparent; }
+.memorize .w.veil, .memorize .w.veil.cur { color: transparent; transition: none; }
 /* stuck before a word (teacher mode): its place pulses, then the hint (its first letter in memorize mode) */
 .w.cue { animation: cuePulse 1.4s ease-in-out infinite; border-radius: .25em; }
 @keyframes cuePulse { 50% { box-shadow: 0 0 0 .14em color-mix(in srgb, var(--gilt) 45%, transparent); } }
@@ -181,8 +181,9 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; scroll-padding-b
 .chip-x { border: 0; background: none; color: var(--muted); font: inherit; min-width: 36px; min-height: 36px; border-radius: 50%; }
 #drillText { padding: 8px 0; font-variant-numeric: tabular-nums; }
 
-/* memorization mode: what you have not recited yet stays veiled */
-.memorize .w.s0 { color: transparent; background: linear-gradient(var(--veil), var(--veil)) center 58% / calc(100% - .14em) 34% no-repeat; }
+/* memorization mode: what you have not recited yet stays veiled, a possible mistake (s7) too: it is still not recited,
+   and its text must not show before a stop asks for it. No colour fade into the veil: it is hidden in the frame it changes */
+.memorize .w.s0, .memorize .w.s7 { color: transparent; transition: none; background: linear-gradient(var(--veil), var(--veil)) center 58% / calc(100% - .14em) 34% no-repeat; }
 .memorize .w.s0.cur { background: linear-gradient(var(--gilt), var(--gilt)) center 58% / calc(100% - .14em) 34% no-repeat; opacity: .55; box-shadow: none; }
 
 .legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr)); gap: 8px 16px; margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--rule); font-size: var(--t-xs); color: var(--muted); }

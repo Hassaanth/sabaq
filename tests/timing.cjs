@@ -83,10 +83,13 @@ async function stalledStart(browser) {
       const ph = await openPhone(browser, { open: S.open });
       let r;
       try {
-        r = await ph.page.evaluate(async script => { await __sim.run(script); return { seen: window.__seen, said: __sim.said, cues: window.__sabaqCues, timeline: __sim.report().timeline }; }, S.script);
+        r = await ph.page.evaluate(async script => { await __sim.run(script); return { seen: window.__seen, said: __sim.said, cues: window.__sabaqCues, timeline: __sim.report().timeline,
+          asr: (window.__asrLog || []).filter(x => x.kind !== 'partial' && x.kind !== 'track' && !/^locked/.test(x.text || '')).map(x => (x.at / 1000).toFixed(1) + ' ' + x.kind + ' ' + x.seg + ' ' + (x.text || '')) }; }, S.script);
         const o = S.take(r); add(o);
         if (process.env.VERBOSE) console.log('run ' + (i + 1) + ' ' + name + ' ' + JSON.stringify(o) + (ph.errs.length ? '  errors: ' + ph.errs.slice(0, 3).join(' | ') : ''));
         if (Object.values(o).some(v => v == null || !isFinite(v)) && process.env.VERBOSE) console.log(r.timeline.slice(0, 50).join('\n'));
+        // (ASRLOG=1: the word checks and suspects of each run, to see why a stop came late)
+        if (process.env.ASRLOG) console.log('run ' + (i + 1) + ' ' + name + ' ' + JSON.stringify(o) + '\n' + r.asr.filter(l => /word check|suspect|judge/.test(l)).join('\n'));
       } catch (e) { console.log('run ' + (i + 1) + ' ' + name + ' failed: ' + e.message); add(Object.fromEntries(ks.map(k => [k, null]))); }
       await ph.close();
     }

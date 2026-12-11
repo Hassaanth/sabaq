@@ -52,6 +52,8 @@
   };
   Overrules.build();
   T.trust = Overrules.map;
+  // A new tracker (Start over, the demos): always with the corrections the reciter taught Sabaq ("I said it right")
+  function newTracker(strict) { const t = new E.Tracker(M); t.strict = strict; t.trust = Overrules.map; return t; }
 
   // Weak spots, remembered on this phone ('sabaq.history'): { word position: [times it needed work, the day of its
   // last mistake (ms), clean recitations since] }, at most 2,000 words, the most recent kept. Written only when a
@@ -458,6 +460,14 @@
 
   let userScrolledAt = 0;
   ['wheel', 'touchmove', 'keydown'].forEach(ev => main.addEventListener(ev, () => { userScrolledAt = Date.now(); }, { passive: true }));
+  // (the scrollbar dragged with the mouse, on a PC, is none of those: while a mouse button is held on the page, the
+  // scrolling itself is the reader's. Without this, each section drawn above (remeasure) pulled the page back to the
+  // word being recited. Chrome may send no mouseup after a scrollbar drag: the next move with no button held ends it)
+  let mouseHeld = false;
+  main.addEventListener('mousedown', () => { mouseHeld = true; }, { passive: true });
+  addEventListener('mouseup', () => { mouseHeld = false; }, { passive: true, capture: true });
+  addEventListener('mousemove', e => { if (mouseHeld && !e.buttons) mouseHeld = false; }, { passive: true });
+  addEventListener('blur', () => { mouseHeld = false; });
   // 'Back to my place': the reader scrolled away and the word being recited is off the screen
   const backChip = $('backChip');
   backChip.addEventListener('click', () => { userScrolledAt = 0; backChip.hidden = true; if (curSpan) followCursor(); });
@@ -474,7 +484,7 @@
       if (backChip.hidden === off) backChip.hidden = !off;
     });
   }
-  main.addEventListener('scroll', () => { if (Date.now() - userScrolledAt < 1000 || !backChip.hidden) checkChip(); }, { passive: true });
+  main.addEventListener('scroll', () => { if (mouseHeld) userScrolledAt = Date.now(); if (Date.now() - userScrolledAt < 1000 || !backChip.hidden) checkChip(); }, { passive: true });
   // A new place (Start here): drawn at once, its section rendered for real before anything is measured (sections
   // use content-visibility: a section never drawn has a guessed height, and the word would be measured off by
   // thousands of pixels), then the page goes there and the highlight is set on it.
@@ -525,6 +535,9 @@
     replaceChildren(...n) { const k = '\u0001' + n.map(x => x.nodeName + ':' + x.textContent).join('\u0002'); if (this.k === k) return; this.k = k; (this.tx || (this.tx = $('statusText'))).replaceChildren(...n); },
   };
   function renderStatus() {
+    // (a drawing is on its way: it writes the status line too, in the same frame as the words. Written now, "Stopped"
+    // could show before the word had its stop class, and in memorize mode before it was veiled)
+    if (renderQueued) return;
     const view = P || T, st = statusOut, tx = statusOut;
     const live = Input.active();
     const locked = view.c >= 0;
@@ -552,21 +565,23 @@
       return;
     }
     // ("You can start reciting" only once the microphone is on: from then on, what is recited is kept until it is read)
-    if (live && Input.kind === 'model' && !ModelMic.on) { st.dataset.live = 'finding'; tx.textContent = 'Starting the microphone…'; return; }
-    if (live && Input.kind === 'model' && ModelMic.paused) { st.dataset.live = 'finding'; tx.textContent = 'The phone paused the microphone. Sabaq carries on when it is back.'; return; }
-    if (live && Input.kind === 'model' && !ModelMic.ready && (ModelMic.remote || ModelMic.finding)) {
+    // (mic: Sabaq's own microphone is what is heard; not the demo or typed words, even once the microphone was used)
+    const mic = live && Input.kind === 'model' && !Input.sim;
+    if (mic && !ModelMic.on) { st.dataset.live = 'finding'; tx.textContent = 'Starting the microphone…'; return; }
+    if (mic && ModelMic.paused) { st.dataset.live = 'finding'; tx.textContent = 'The phone paused the microphone. Sabaq carries on when it is back.'; return; }
+    if (mic && !ModelMic.ready && (ModelMic.remote || ModelMic.finding)) {
       st.dataset.live = 'finding'; tx.textContent = ModelMic.retries ? 'Reconnecting to Sabaq\'s speech server… Keep reciting; nothing is lost.' : 'Connecting to Sabaq\'s speech server… You can start reciting.'; return;
     }
-    if (live && Input.kind === 'model' && !ModelMic.ready) {
+    if (mic && !ModelMic.ready) {
       st.dataset.live = 'finding';
       const pct = ModelMic.loadPct();
       tx.textContent = pct ? 'Getting the Quran speech model ready: ' + pct + '% (first time only, about 38 MB). You can start reciting.'
         : 'Getting the Quran speech model ready… You can start reciting.';
       return;
     }
-    if (live && Input.kind === 'model' && ModelMic.remote && ModelMic.lagging) { st.dataset.live = 'finding'; tx.textContent = 'Slow connection. Sabaq is catching up.'; return; }
+    if (mic && ModelMic.remote && ModelMic.lagging) { st.dataset.live = 'finding'; tx.textContent = 'Slow connection. Sabaq is catching up.'; return; }
     // Sabaq's own model: say when a phrase was heard and is still being read (slower phones)
-    const reading = live && Input.kind === 'model' && (ModelMic.finals.length > 0 || ModelMic.busyKind === 'final' || ModelMic.busyKind === 'verify');
+    const reading = mic && (ModelMic.finals.length > 0 || ModelMic.busyKind === 'final' || ModelMic.busyKind === 'verify');
     if (live && !locked) {
       st.dataset.live = 'finding';
       // (the words heard so far are shown while the place is being found: the reciter sees at once they are heard)
@@ -827,16 +842,19 @@
   // its way, or while reconnecting or behind. Sabaq's own microphone only; the setting "Help me when I pause".
   const Stuck = {
     step: 0, c: -1, from: 0,
-    enabled() { return T.strict && store.get('helpPause', true) !== false; },
+    // (the setting is read from storage once, and kept when it is changed: not read 5 times a second)
+    help: store.get('helpPause', true) !== false,
+    enabled() { return T.strict && this.help; },
     clear() {
       if (!this.step) return;
       this.step = 0; render(false);
     },
     tick() {
       const now = performance.now(), c = T.c;
-      const ok = this.enabled() && Input.active() && Input.kind === 'model' && ModelMic.on && ModelMic.ready && !ModelMic.paused && !ModelMic.lagging && !ModelMic.retries
+      // (the microphone first: with it off, nothing else is read, the stored setting least of all)
+      const ok = Input.active() && Input.kind === 'model' && !Input.sim && ModelMic.on && ModelMic.ready && !ModelMic.paused && !ModelMic.lagging && !ModelMic.retries
         && !(ModelMic.worker && ModelMic.worker.behind && ModelMic.worker.behind() >= SLOW_SECS)
-        && T.stopped < 0 && c > 0 && c < M.N && T.state[c - 1] !== PENDING && M.surahs[M.sOf[c]].start !== c;
+        && T.stopped < 0 && c > 0 && c < M.N && T.state[c - 1] !== PENDING && M.surahs[M.sOf[c]].start !== c && this.enabled();
       if (!ok) { this.from = now; this.c = c; this.clear(); return; }
       if (c !== this.c) { this.c = c; this.clear(); }
       const voice = ModelMic.voiceAt || 0;
@@ -2122,13 +2140,16 @@
         const now = performance.now();
         A.sus = at < 0 ? null : A.sus && A.sus.at === at ? { at, n: A.sus.n + 1, t0: A.sus.t0 } : { at, n: 1, t0: now };
         A.rest = rest;
-        if (EARLY && A.sus && A.sus.n >= 3 && now - A.sus.t0 >= 480 && A.earlyFor !== at && !veer && T.stopped < 0 && this.remote && this.canScore
+        // (one more check, once, when the first said 'unsure' and a second more of the phrase has been heard: see earlyCheck)
+        const heardLen = len > 0 && len <= this.len ? len : this.len;
+        if (EARLY && A.sus && A.sus.n >= 3 && now - A.sus.t0 >= 480 && (A.earlyFor !== at || (A.earlyAgain > 0 && heardLen >= A.earlyAgain)) && !veer && T.stopped < 0 && this.remote && this.canScore
           && !this.lagging && !(this.worker && this.worker.behind && this.worker.behind() >= SLOW_SECS) && stopAt(rest.slice(0, -1)) === at
           // (not for a near word, "Not quite right" (يحيي for يحييها): the model's usual garble, and a reciter's accent;
           // Shatri's correct يحييها was stopped early in 2 runs of 3. A near word waits for the end of the phrase)
           && (() => { const C = T.clone(); C.feed(rest); const st = C.events.find(e => e.type === 'stop' && e.pos === at); return !!st && st.state !== CLOSE; })()) {
+          if (A.earlyFor === at) A.earlyAgain = -1;
           A.earlyFor = at;
-          this.earlyCheck(A, seg, at, words.slice(), this.join().subarray(0, len > 0 && len <= this.len ? len : this.len)).catch(() => {});
+          this.earlyCheck(A, seg, at, words.slice(), this.join().subarray(0, heardLen)).catch(() => {});
         }
         if (this.suspectAt !== at) { this.suspectAt = at; render(false); }
       } else { A.sus = null; A.rest = null; }
@@ -2145,14 +2166,31 @@
     // phrase before, which ended in a pause) ends the audio: digital silence would change how the model hears it all.
     // And only the audio the reading heard is checked: what came since is the start of a word, which can look like
     // the right one (الخ... of الخلاق after a slip on يخلق gave 'unsure' in 3 of 4))
+    // (the 'swallowed letters' rule looks only at the words not yet matched, from the suspect on: خلق said right
+    // earlier in the ayah (أوليس الذي خلق) read as يخلق with a letter left out, and turned a clear slip (22.45) into
+    // 'unsure', so the stop waited for the end of the phrase again, about 12 s)
     async earlyCheck(A, seg, at, heard, audio) {
+      // (the words of the rest the tracker takes before reaching the suspect: fed one more at a time, while the cursor
+      // has not passed it and nothing stops, the words it has dealt with, not those it still holds, are matched earlier)
+      const open = A.rest || [];
+      let from = 0;
+      for (let i = 1; i <= open.length; i++) {
+        const C = T.clone(); C.feed(open.slice(0, i));
+        if (C.c > at || C.c < 0 || C.events.some(e => e.type === 'stop')) break;
+        from = Math.max(from, i - (C.q.length - C.qi));
+      }
+      const fresh = open.slice(from);
       const prev = this.audioOf.get(seg - 1), padded = new Float32Array(audio.length + 4800); padded.set(audio, 0);
       if (prev && prev.length >= 4800) padded.set(prev.subarray(prev.length - 4800), audio.length);
-      const wc = await this.wordCheck(at, padded, prev, heard, 'earlyWait');
+      const wc = await this.wordCheck(at, padded, prev, heard, 'earlyWait', fresh);
       const go = !!wc && wc.decided === 'slip' && this.agree === A && A.sus && A.sus.at === at && A.rest && A.rest.length > 0
         && seg === this.seg && this.inSpeech && seg > this.judgedSeg && T.strict && T.stopped < 0;
-      if (window.__asrLog) window.__asrLog.push({ kind: 'live', seg, at: performance.now(), text: '  early word check at ' + M.disp[at] + ': ' + (wc ? 'fit ' + wc.fit + ' slip ' + wc.slip + ' -> ' + wc.decided + ' (' + wc.ms + ' ms)' : 'no answer') + (go ? ': stopped on [' + A.rest.join(' ') + ']' : '') }); // dev-only
+      if (window.__asrLog) window.__asrLog.push({ kind: 'live', seg, at: performance.now(), text: '  early word check at ' + M.disp[at] + ': ' + (wc ? 'fit ' + wc.fit + ' slip ' + wc.slip + ' -> ' + wc.decided + (wc.swallowed ? ', written with letters left out in [' + fresh.join(' ') + ']' : '') + ' (' + wc.ms + ' ms)' : 'no answer') + (go ? ': stopped on [' + A.rest.join(' ') + ']' : '') }); // dev-only
       if (wc) report('check', { word: M.disp[at], at: where(at), fit: wc.fit, slip: wc.slip, decided: wc.decided, ms: wc.ms, early: true, wps: +wordsPerSec().toFixed(2) });
+      // ('unsure' from the scores themselves, not the swallowed-letters rule: the check came early, with the word after the
+      // slip only half in the audio (slip 7.81 where the other runs gave 17-22, tests/timing.cjs T5, 1 run in 5), and the
+      // stop waited for the end of the phrase, 12 s. One more check is allowed, once a second more has been heard)
+      if (wc && wc.decided === 'unsure' && !wc.swallowed && !A.earlyAgain && this.agree === A) A.earlyAgain = audio.length + 16000;
       if (!go) return;
       // (only the words that decide the stop lock in: the end of a live reading can be garbled ("امره مثلهم بس بسم الله
       // الرحمن" was seen), and the phrase's final reading then judges what was said after them, as words on their way)
@@ -2209,11 +2247,12 @@
     // garbles a word once (تفاوت -> "تفاق"); a real slip (الجنوب) is heard the same way both times.
     // Only when both readings show the mistake does Sabaq stop.
     // The word check at word p (see judgeNow), on a phrase's audio (prev: the phrase before, for context), heard: the
-    // words a reading made of it. Null if the server gave no answer.
+    // words a reading made of it (fresh: those of them not matched to earlier places, for the swallowed-letters rule;
+    // all of them if not given). Null if the server gave no answer.
     // (runs of 3 with the word, to say it fits; both runs of 2 missing, to say it is a slip. A phrase of only one
     // or two words (a reciter who pauses after بلى) has no neighbours to check: there the word alone decides. In a
     // longer phrase the word alone could fit by chance somewhere else (يخلق in "خلق السماوات"), so it is not used)
-    async wordCheck(p, audio, prev, heard, slot) {
+    async wordCheck(p, audio, prev, heard, slot, fresh = heard) {
       const R = [[p - 2, p], [p - 1, p + 1], [p - 1, p], [p, p + 1], [p, p]].map(([a, b]) => [Math.max(0, a), Math.min(M.N - 1, b)]);
       const t0 = performance.now();
       const costs = await this.verify(audio, prev ? prev.subarray(Math.max(0, prev.length - 24000)) : null, 'score', R.map(([a, b]) => M.keys.slice(a, b + 1)), slot);
@@ -2230,7 +2269,7 @@
       // fit the word either: that is no proof of a slip, and the second reading decides. Seen for all 6 reciters in
       // tests/score-calib.cjs and in tests/sessions-madd.cjs. Also when an earlier phrase wrote it so (the words still
       // waiting in the tracker): the word is then not in this audio at all, and the going back below decides)
-      const swallowed = this.swallowedAt(p, heard);
+      const swallowed = this.swallowedAt(p, fresh);
       const wc = { costs, R, fit, slip, ms, swallowed, decided: fit <= SCORE_FIT ? 'fits' : slip >= SCORE_SLIP && anchored && !swallowed ? 'slip' : 'unsure' };
       this.lastCheck = { p, at: performance.now(), fit, slip, costs };
       return wc;
@@ -2542,7 +2581,7 @@
   // recogniser choice (type dialog)
   setInterval(() => Stuck.tick(), 200);
   { const w = $('weakChk'); if (w) { w.checked = weakDots(); w.addEventListener('change', () => { store.set('weakDots', w.checked); if (shown >= 0) { buildSurah(shown); render(false); } }); } }
-  { const h = $('helpChk'); if (h) { h.checked = store.get('helpPause', true) !== false; h.addEventListener('change', () => { store.set('helpPause', h.checked); Stuck.clear(); }); } }
+  { const h = $('helpChk'); if (h) { h.checked = Stuck.help; h.addEventListener('change', () => { store.set('helpPause', h.checked); Stuck.help = h.checked; Stuck.clear(); }); } }
   function syncRecSel() { const s = $('recSel'); if (s) s.value = store.get('recognizer2', 'auto'); }
   $('recSel').addEventListener('change', e => { store.set('recognizer2', e.target.value); toast('Speech recognition: ' + e.target.selectedOptions[0].textContent); });
   if (!MODEL_OK) $('recSel').querySelector('option[value="model"]').disabled = true;
@@ -2554,6 +2593,7 @@
   function playPhrases(items, gap = 260) {
     if (Input.state !== 'idle' && !Input.sim) stopListening();
     stopSim();
+    Lesson.write();   // (what the reciter recited is written now: from here on, the words judged are simulated ones)
     const token = {};
     Input.sim = token;
     setMic('listening');
@@ -2580,14 +2620,15 @@
   }
   function stopSim() {
     if (!Input.sim) return;
+    Lesson.markSim();   // (what it judged is never the reciter's)
     Input.sim = null;
     setMic('idle'); settle();
   }
   function clean(s, a) { return window.QURAN[s - 1].a[a - 1][1].replace(/_/g, ' ').split(' '); }
   function playBuruj() {
     closeAll();
-    T = new E.Tracker(M); P = null; phraseSkip = 0; Coach.reset();
-    T.strict = teachBtn.getAttribute('aria-pressed') === 'true';
+    Lesson.reset();   // (the reciter's own lesson so far is written first; nothing of the demo ever is: see Lesson.simDone)
+    T = newTracker(teachBtn.getAttribute('aria-pressed') === 'true'); P = null; phraseSkip = 0; Coach.reset();
     lastVis && lastVis.fill(-1); drawAll = true;
     const a = n => clean(85, n);
     const slip = a(17).slice(); slip[slip.length - 1] = 'الجنوب';   // جنوب instead of جنود
@@ -2596,8 +2637,8 @@
   }
   function playDemo() {
     closeAll();
-    T = new E.Tracker(M); P = null; phraseSkip = 0; Coach.reset();
-    T.strict = teachBtn.getAttribute('aria-pressed') === 'true';
+    Lesson.reset();   // (the reciter's own lesson so far is written first; nothing of the demo ever is: see Lesson.simDone)
+    T = newTracker(teachBtn.getAttribute('aria-pressed') === 'true'); P = null; phraseSkip = 0; Coach.reset();
     lastVis && lastVis.fill(-1); drawAll = true;
     const a1 = clean(67, 1), a2 = clean(67, 2), a3 = clean(67, 3), a4 = clean(67, 4), a5 = clean(67, 5);
     const k = a1.indexOf('كل');
@@ -2690,7 +2731,8 @@
     const heard = T.heard.get(p) || '', st = T.state[p], wasStopped = T.stopped === p, chk = ModelMic.checkOf(p);
     T.overrule(p);
     if (heard) Overrules.add(p, heard);
-    Coach.reset(); Qari.stop(); P = null;
+    // (only the stopped word ends the stop: another word, from its dialog during a stop, leaves the countdown and the qari)
+    if (wasStopped) { Coach.reset(); Qari.stop(); P = null; }
     handleEvents(); render(false);
     report('overruled', { word: M.disp[p], at: where(p), heardAs: heard || undefined, state: st, stopped: wasStopped, fit: chk && chk.fit, slip: chk && chk.slip, costs: chk && chk.costs, wps: +wordsPerSec().toFixed(2) });
   }
@@ -2765,11 +2807,17 @@
     helped: new Set(),               // words the qari gave this session (after a stop, or stuck)
     saved: new Set(), cleaned: new Set(), // already written to the history this session
     c: -1, cleanAyahs: 0, done: new Set(), drill: null, dueOff: false, praised: [],
-    sort() {
+    // Words judged while the demo or typed words were playing (Input.sim): never written to the history (weak spots,
+    // review reminders), never in the practise list. The summary still shows them.
+    simDone: new Set(),
+    markSim() { const st = T.state; for (let p = 0; p < st.length; p++) if (st[p] !== PENDING || T.flagged.has(p) || this.helped.has(p)) this.simDone.add(p); },
+    // (real: only the reciter's own words, without those of a demo or typed words)
+    sort(real) {
+      if (real && Input.sim) this.markSim();
       const s = { own: [], fixed: [], help: [], unclear: [], said: [] }, st = T.state;
       for (let p = 0; p < st.length; p++) {
         const v = st[p];
-        if (v === PENDING) continue;
+        if (v === PENDING || (real && this.simDone.has(p))) continue;
         if (T.overruled.has(p) && v === CORRECT) s.said.push(p);
         else if (v === UNCLEAR) s.unclear.push(p);
         else if (this.helped.has(p) || T.prompted.has(p) || v === WRONG || v === MISSED || (T.flagged.has(p) && v !== CORRECT)) s.help.push(p);
@@ -2780,7 +2828,7 @@
     },
     // the session's mistakes and clean recitations of due words, into the history (each word once a session)
     write() {
-      const s = this.sort(), now = Date.now(); let changed = false;
+      const s = this.sort(true), now = Date.now(); let changed = false;
       for (const p of [...s.fixed, ...s.help]) {
         if (this.saved.has(p)) continue;
         this.saved.add(p);
@@ -2801,13 +2849,13 @@
     },
     reset() {
       this.write();
-      this.helped.clear(); this.saved.clear(); this.cleaned.clear(); this.done.clear();
+      this.helped.clear(); this.saved.clear(); this.cleaned.clear(); this.done.clear(); this.simDone.clear();
       this.c = -1; this.cleanAyahs = 0; this.endDrill();
     },
     // up to 5 words to practise: this session's, in the order of the text, then weak spots from earlier sessions
     // (due first, the open surah first, then the most often missed)
     practise(n = 5) {
-      const s = this.sort(), out = [...s.fixed, ...s.help].sort((a, b) => a - b).slice(0, n), have = new Set(out);
+      const s = this.sort(true), out = [...s.fixed, ...s.help].sort((a, b) => a - b).slice(0, n), have = new Set(out);
       if (out.length < n) {
         const now = Date.now(), key = p => (History.isDue(p, now) ? 2 : 0) + (M.sOf[p] === shown ? 1 : 0);
         const h = [...History.map.keys()].filter(p => !have.has(p) && !T.overruled.has(p)).sort((a, b) => key(b) - key(a) || History.map.get(b)[0] - History.map.get(a)[0] || History.map.get(b)[1] - History.map.get(a)[1]);
@@ -3001,7 +3049,7 @@
     Lesson.reset();
     const at = T.c;
     const strict = T.strict;
-    T = new E.Tracker(M); P = null; phraseSkip = 0; Coach.reset(); T.strict = strict; T.trust = Overrules.map;
+    T = newTracker(strict); P = null; phraseSkip = 0; Coach.reset();
     if (at >= 0 && shown >= 0) T.setPosition(M.surahs[shown].start);
     closeAll(); render(false); main.scrollTop = 0;
     toast('Cleared. Ready to start again.');

@@ -46,4 +46,5 @@ const forgiven = m => /favicon\.ico|^https:\/\/([a-z0-9-]+\.)*(quran\.com|quranc
   }
   console.log(pass + '/' + n + ' sessions passed');
   await browser.close();
+  if (pass !== n) process.exitCode = 1;   // (a queue that trusts exit codes must see a failed session)
 })().catch(e => { console.error('FAILED', e.message); process.exit(1); });

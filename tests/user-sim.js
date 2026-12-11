@@ -50,7 +50,10 @@
       // (memorize mode: whether the stopped word's text can be seen)
       const sw = document.querySelector('#quran.memorize .w.stopw');
       const veil = sw ? (getComputedStyle(sw).color === 'rgba(0, 0, 0, 0)' ? '  {veiled}' : '  {shown}') : '';
-      const line = st + (tt ? '  [' + tt + ']' : '') + (cur ? '  @' + cur.textContent : '') + veil;
+      // (and a word only suspected, not recited yet: its text must not show either)
+      const su = document.querySelector('#quran.memorize .w.s7');
+      const sus = su && getComputedStyle(su).color !== 'rgba(0, 0, 0, 0)' ? '  {suspect shown}' : '';
+      const line = st + (tt ? '  [' + tt + ']' : '') + (cur ? '  @' + cur.textContent : '') + veil + sus;
       if (line !== last) { last = line; log.push(((performance.now() - t0) / 1000).toFixed(1) + 's ' + line); }
     }, 100);
   }

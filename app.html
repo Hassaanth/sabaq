@@ -84,7 +84,18 @@ button:active { transform: scale(.95); }
 .site-in { max-width: 48rem; margin: 0 auto; padding-block: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: var(--t-sm); color: var(--ink); }
 .site-in a { text-decoration: none; }
 .status { max-width: 48rem; margin: 0 auto; padding-block: 8px; font-size: var(--t-sm); line-height: 1.4; color: var(--muted); display: flex; align-items: center; gap: 10px; min-height: 2.25rem; }
-.status > span:last-child { min-width: 0; }
+.status #statusText { min-width: 0; }
+/* (while stopped: one tap to say the word was right. Small enough that the line keeps its height) */
+.status .said { margin-left: auto; flex: none; min-height: 32px; padding: 4px 12px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink); font: inherit; font-size: var(--t-xs); font-weight: 600; white-space: nowrap; }
+.status .said[hidden] { display: none; }
+.status .said:active { transform: scale(.97); }
+/* (the phone's own model took over: said until the server is back, with a way to try it again now) */
+.fallback { max-width: 48rem; margin: 0 auto 6px; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); color: var(--ink); font-size: var(--t-xs); line-height: 1.4; display: flex; align-items: center; gap: 10px; }
+.fallback[hidden] { display: none; }
+.fallback span { min-width: 0; }
+.fallback button { margin-left: auto; flex: none; min-height: 32px; padding: 4px 12px; border: 1px solid var(--rule); border-radius: 999px; background: var(--paper, var(--sheet)); color: var(--ink); font: inherit; font-weight: 600; }
+.fallback button:active { transform: scale(.97); }
+.w.s3.rc { background: var(--check-bg); text-decoration-color: var(--check); }
 /* (on a phone the line keeps room for two rows of text: the page below never shifts as the message changes) */
 @media (max-width: 560px) { .status { min-height: 3.45rem; } }
 .status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--pending); flex: none; }
@@ -92,7 +103,9 @@ button:active { transform: scale(.95); }
 .status[data-live="finding"] .dot { background: var(--check); animation: pulse 1s ease-in-out infinite; }
 .status[data-live="stopped"] { color: var(--miss); }
 .status[data-live="stopped"] .dot { background: var(--miss); animation: pulse .6s ease-in-out infinite; }
-.status .stopword { font-family: var(--f-quran); font-size: 1.25rem; line-height: 1; }
+/* (line-height 0: the Quran font's own ascent and descent must not make its line taller than the others, or the
+   status line would grow while it shows a word) */
+.status .stopword { font-family: var(--f-quran); font-size: 1.25rem; line-height: 0; }
 .status button.link { border: 0; background: none; padding: 0; color: var(--lapis); text-decoration: underline; text-underline-offset: 3px; font-size: inherit; }
 @keyframes pulse { 50% { opacity: .35; } }
 
@@ -120,10 +133,12 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; scroll-padding-b
 .quran .sec + .sec { margin-top: .2em; }
 
 .w { position: relative; z-index: 1; color: var(--pending); border-radius: .28em; padding: 0 .07em; transition: color .25s ease-out, background-color .25s ease-out; cursor: pointer; text-decoration-skip-ink: none; }
+/* the ayah being recited: a faint band (state colours, set below, win) */
+.w.ca:where(:not(.cur)) { background-color: color-mix(in srgb, var(--cursor-bg) 55%, transparent); }
 /* the reading light: glides under the word you are on */
 .glide { position: absolute; left: 0; top: 0; z-index: 0; border-radius: .3em; background: var(--cursor-bg); box-shadow: inset 0 -.11em 0 var(--gilt); pointer-events: none; opacity: 0; transition: transform .16s cubic-bezier(.25,.8,.3,1), width .16s cubic-bezier(.25,.8,.3,1), height .16s, opacity .18s ease-out; will-change: transform, width; }
 /* the word being said fills in from the right at the reciter's pace (karaoke) */
-.glide .fill { position: absolute; top: 0; bottom: .11em; right: 0; width: 0; border-radius: inherit; background: var(--cursor-fill); }
+.glide .fill { position: absolute; top: 0; bottom: .11em; right: 0; width: 100%; border-radius: inherit; background: var(--cursor-fill); transform: scaleX(0); transform-origin: right; will-change: transform; }
 @media (prefers-reduced-motion: reduce) { .glide { transition: opacity .2s; } .glide .fill { display: none; } }
 .memorize .glide { opacity: 0 !important; }
 @media (hover: hover) { .w:hover { background: var(--veil); } }
@@ -142,11 +157,33 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; scroll-padding-b
 @keyframes stopPulse { 50% { box-shadow: 0 0 0 .22em var(--miss-bg), 0 0 0 .09em var(--miss); } }
 .w.fx { color: var(--ok); background: var(--ok-bg); border-radius: .25em; box-shadow: inset 0 -.1em 0 var(--miss); }
 .w.hlp, .w.hlp.cur { color: var(--miss); background: var(--miss-bg); text-decoration: none; border-radius: .25em; }
+/* memorize mode: the stopped word stays veiled (red outline, no text) for the try, and is shown when the qari says it */
+.memorize .w.veil, .memorize .w.veil.cur { color: transparent; transition: none; }
+/* stuck before a word (teacher mode): its place pulses, then the hint (its first letter in memorize mode) */
+.w.cue { animation: cuePulse 1.4s ease-in-out infinite; border-radius: .25em; }
+@keyframes cuePulse { 50% { box-shadow: 0 0 0 .14em color-mix(in srgb, var(--gilt) 45%, transparent); } }
+.memorize .w.hint::before { content: attr(data-hint); color: var(--ink); }
 .w.fx::after { content: "✓"; font-family: var(--f-ui); font-size: .42em; font-weight: 600; vertical-align: super; color: var(--ok); margin-inline-start: .12em; }
-.aya { color: var(--gilt); font-family: var(--f-quran); white-space: nowrap; padding: 0 .08em; }
+.aya { color: var(--gilt); font-family: var(--f-quran); white-space: nowrap; padding: 0 .08em; position: relative; }
+/* an ayah recited clean on your own: a brief glow on its marker (opacity and transform only) */
+.aya.glow::after { content: ""; position: absolute; left: 50%; top: 50%; width: 1.8em; height: 1.8em; margin: -.9em 0 0 -.9em; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--gilt) 40%, transparent) 0, transparent 70%); pointer-events: none; opacity: 0; animation: ayaGlow 1.2s ease-out; }
+@keyframes ayaGlow { 0% { opacity: 0; transform: scale(.4); } 30% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(1.35); } }
+/* a weak spot from earlier sessions (the setting "Mark my weak spots") */
+.w[data-weak]:not(.fx)::after { content: ""; position: absolute; top: .05em; left: 50%; width: .2em; height: .2em; margin-left: -.1em; border-radius: 50%; background: var(--check); opacity: .45; pointer-events: none; }
+.chips { position: relative; height: 0; z-index: 5; }
+.chips .chip { position: absolute; left: 50%; transform: translateX(-50%); top: 4px; display: flex; align-items: center; gap: 4px; max-width: calc(100vw - 32px); width: max-content; background: var(--sheet); border: 1px solid var(--rule); border-radius: 999px; box-shadow: var(--shadow); font-size: var(--t-sm); padding: 2px 4px 2px 14px; }
+.chips .chip[hidden] { display: none; }
+.chips #dueChip:not([hidden]) ~ #drillChip { top: 48px; }
+/* the reader scrolled away and the word being recited is off the screen */
+.backchip { position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%); z-index: 6; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--lapis); box-shadow: var(--shadow); font: inherit; font-size: .9rem; padding: 8px 16px; min-height: 40px; }
+.backchip[hidden] { display: none; }
+.chip-go { border: 0; background: none; color: var(--lapis); font: inherit; padding: 8px 0; text-decoration: underline; text-underline-offset: 3px; }
+.chip-x { border: 0; background: none; color: var(--muted); font: inherit; min-width: 36px; min-height: 36px; border-radius: 50%; }
+#drillText { padding: 8px 0; font-variant-numeric: tabular-nums; }
 
-/* memorization mode: what you have not recited yet stays veiled */
-.memorize .w.s0 { color: transparent; background: linear-gradient(var(--veil), var(--veil)) center 58% / calc(100% - .14em) 34% no-repeat; }
+/* memorization mode: what you have not recited yet stays veiled, a possible mistake (s7) too: it is still not recited,
+   and its text must not show before a stop asks for it. No colour fade into the veil: it is hidden in the frame it changes */
+.memorize .w.s0, .memorize .w.s7 { color: transparent; transition: none; background: linear-gradient(var(--veil), var(--veil)) center 58% / calc(100% - .14em) 34% no-repeat; }
 .memorize .w.s0.cur { background: linear-gradient(var(--gilt), var(--gilt)) center 58% / calc(100% - .14em) 34% no-repeat; opacity: .55; box-shadow: none; }
 
 .legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr)); gap: 8px 16px; margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--rule); font-size: var(--t-xs); color: var(--muted); }
@@ -183,6 +220,10 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; scroll-padding-b
 .mic[data-state="listening"][style*="--lvl"]::after { animation: none; opacity: calc(.25 + var(--lvl) * .75); transform: scale(calc(1 + var(--lvl) * .32)); transition: transform 80ms linear, opacity 80ms linear; }
 .mic[data-hear="1"]::after { border-width: 3px; }
 .mic[data-state="starting"] { opacity: .7; }
+/* Wait (Sabaq is making a sound) and Your turn (Sabaq is listening for the try) */
+.mic.wait { background: var(--muted); }
+.mic.wait::after { animation: none !important; opacity: 0 !important; }
+.mic.yourturn::after { border-color: var(--ok); border-width: 3px; }
 .mic .i-stop { display: none; }
 .mic[data-state="listening"] .i-mic, .mic[data-state="starting"] .i-mic { display: none; }
 .mic[data-state="listening"] .i-stop, .mic[data-state="starting"] .i-stop { display: block; }
@@ -242,6 +283,16 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
 .mrow .ref { font-variant-numeric: tabular-nums; color: var(--muted); font-size: var(--t-sm); }
 .mrow .wd { font-family: var(--f-quran); font-size: 1.3rem; direction: rtl; text-align: end; min-width: 0; }
 .mrow .wd small { font-family: var(--f-ui); font-size: var(--t-xs); color: var(--muted); display: block; direction: ltr; text-align: end; }
+.verdict { margin: 0; font-size: var(--t-base, 1rem); line-height: 1.5; }
+.closing { margin: 0; font-weight: 500; }
+.plist { display: grid; gap: 8px; }
+.prow { border: 1px solid var(--rule); border-radius: 10px; padding: 8px 10px; display: grid; gap: 6px; }
+.phead { display: grid; grid-template-columns: 3.6rem 1fr auto; gap: 10px; align-items: center; }
+.phead .ref { font-variant-numeric: tabular-nums; color: var(--muted); font-size: var(--t-sm); }
+.phead small { color: var(--muted); font-size: var(--t-xs); }
+.phead .wd { font-family: var(--f-quran); font-size: 1.3rem; direction: rtl; }
+.pacts { display: flex; flex-wrap: wrap; gap: 6px; }
+.btn.sm { padding: 6px 12px; font-size: var(--t-xs); }
 .section-label { font-size: var(--t-xs); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 4px 0 -6px; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -274,7 +325,12 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
       <a class="btn primary" href="https://hassaanth.github.io/sabaq/" target="_blank" rel="noopener">Open hassaanth.github.io/sabaq</a>
     </div>
   </div>
-  <div class="gutter"><div class="status" id="status" data-live="off" aria-live="polite"><span class="dot"></span><span id="statusText">Loading the Quran text…</span></div></div>
+  <div class="gutter"><div class="status" id="status" data-live="off" aria-live="polite"><span class="dot"></span><span id="statusText">Loading the Quran text…</span><button class="said" id="saidBtn" type="button" hidden>I said it right</button></div>
+    <div class="fallback" id="fallbackNote" role="status" hidden><span>Sabaq's fast server cannot be reached. Using the slower model on this phone.</span><button id="fallbackRetry" type="button">Retry</button></div></div>
+  <div class="gutter chips">
+    <div class="chip" id="dueChip" hidden><button class="chip-go" id="dueGo" type="button"></button><button class="chip-x" id="dueX" type="button" aria-label="Dismiss">✕</button></div>
+    <div class="chip" id="drillChip" hidden role="status"><span id="drillText"></span><button class="chip-x" id="drillX" type="button" aria-label="Stop practising this ayah">✕</button></div>
+  </div>
 
   <main id="main">
     <div class="page gutter">
@@ -296,6 +352,7 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
   </main>
 
   <footer class="dock gutter">
+    <button class="backchip" id="backChip" type="button" hidden>Back to my place</button>
     <div class="toast" id="toast" data-show="0" role="status"></div>
     <div class="prog" aria-hidden="true"><i id="prog"></i></div>
     <div class="dock-in">
@@ -337,7 +394,7 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
     <div class="dlg-body">
       <p class="hint">The demo is a student reciting Surah Al-Mulk from memory. They skip a word, restart an ayah, slip on a sound and say a wrong word. With teacher mode on, listen for the stop signal, then the tick when they fix it.</p>
       <div class="demo-row"><button class="btn primary" id="demoBtn" type="button">Play the demo</button><button class="btn" id="burujBtn" type="button">Al-Buruj: الجنوب for الجنود</button></div>
-      <p class="hint">In teacher mode a qari recites the correct word after each stop. Then say the word, or the whole ayah, to carry on. Use headphones if you can, so the mic does not pick up the qari.</p>
+      <p class="hint">In teacher mode a qari recites the correct word after each stop. Then say the word, or the whole ayah, to carry on. Use headphones if you can, so the mic does not pick up the qari. Sabaq checks the words, not tajweed.</p>
       <label class="field"><span>Speech recognition</span>
         <select id="recSel">
           <option value="auto">Automatic (best for this device)</option>
@@ -348,6 +405,16 @@ textarea { width: 100%; min-height: 7.5rem; border: 1px solid var(--rule); backg
         <small class="hint">Speech recognition: NVIDIA Arabic FastConformer (CC-BY-4.0, credit: NVIDIA) and Tarteel AI's Quran Whisper models (Apache-2.0).</small>
         <small class="hint" id="srNote" hidden>iPhone only allows its live speech recognition (instant, like on a computer) while Siri is on: Settings › Siri. Turn it on, then reload this page.</small>
       </label>
+      <label class="field" style="grid-template-columns: auto 1fr; align-items: center;"><input type="checkbox" id="helpChk" checked><span>Help me when I pause</span>
+        <small class="hint" style="grid-column: 1 / -1;">Teacher mode: after a long pause, Sabaq first waits, then gives a hint, then the qari says the word.</small>
+      </label>
+      <label class="field" style="grid-template-columns: auto 1fr; align-items: center;"><input type="checkbox" id="weakChk" checked><span>Mark my weak spots</span>
+        <small class="hint" style="grid-column: 1 / -1;">A faint dot over words you needed help with in earlier sessions. They come back for review 1, 3, 7 and 21 days later.</small>
+      </label>
+      <div class="field"><span>Words you said were right</span>
+        <button class="btn" id="forgetBtn" type="button">Forget my corrections</button>
+        <small class="hint" id="forgetNote"></small>
+      </div>
       <p class="hint">The Sabaq Quran model is Tarteel's open model trained on Quran recitation. It runs on your phone, downloads once (about 38 MB), and is used automatically on iPhone and Safari.</p>
       <p class="hint">Or type or paste Arabic words. They go through the same engine as speech, a few words at a time.</p>
       <textarea id="simText" lang="ar" placeholder="تبارك الذي بيده الملك"></textarea>

@@ -129,8 +129,21 @@ Reciters take turns on each model lane, so one person's long backlog can't hold 
 is checked every 20 s (a phone that vanished is let go within ~40 s). On SIGTERM/SIGINT the server stops taking
 new reciters, tells the open ones (their phones reconnect by themselves), lets running readings finish, and exits.
 
-`GET /health` reports: ready, models, connections, memory, and rolling timings per kind of reading
+`GET /health` reports: ready, models, connections, memory, uptime (s), backlog (`jobs` waiting and `oldestMs`, how
+long the oldest has waited), and rolling timings per kind of reading
 (`msMedian`/`msP90` = model time, `waitMedian`/`waitP90` = audio arrived → model started).
+
+**`THREADS=6` on the 12-core PC (advice only; the default is unchanged).** Measured December 2026 on this PC while
+two other speech servers and test browsers were running, 6 s of a real recitation, 9 readings per round, median ms
+of four rounds each:
+
+| | phrase reading (FastConformer) | double-check (Whisper) |
+|---|---|---|
+| default (8 live threads / 4) | 381, 339, 348, 363 | 1,689, 1,509, 1,653, 995 |
+| `THREADS=6` (6 / 6) | 313, 126, 300, 299 | 1,993, 996, 1,971, 1,520 |
+
+Phrase readings were about 50 ms faster with 6; the double-checks were no faster, and the rounds vary by up to 2x
+because the PC was busy. Worth trying `THREADS=6` when the PC does nothing else; keep the default otherwise.
 
 ### Deploying the server permanently
 
@@ -154,6 +167,73 @@ CPU only (no GPU). See "Measured" below for how much CPU.
 Options: a small always-on VM (2 vCPU / 4 GB, roughly $4–6 a month at Hetzner or similar), or Oracle Cloud's
 Always-Free Arm VM (sherpa-onnx ships Linux arm64 builds). A free Hugging Face Docker Space also runs the Dockerfile,
 but it sleeps when unused and wakes slowly, so the first recitation after a quiet spell falls back to the phone.
+
+### A permanent address for the server on this PC
+
+`node start-public.js` opens a free Cloudflare *quick* tunnel: no account, but a new address each time it restarts.
+Each restart costs a reciter about 7 s of reconnect tries, then the slower phone model, and the website needs about
+a minute to publish the new address. A permanent address keeps this PC's speed and removes all of that. Then run
+`start-public.js` with `PUBLIC_URL` set: it opens no quick tunnel, watches `PUBLIC_URL/health` every minute, and
+publishes the address in `asr-url.json` once, if it is not already there.
+
+| Route | Cost and account | Limits | Run it with |
+|---|---|---|---|
+| Cloudflare named tunnel (recommended) | free Cloudflare account, plus a domain of your own (about $10 a year, needs a card) | none that matter here; about 40 minutes to set up | `PUBLIC_URL=https://sabaq.your.domain TUNNEL_NAME=sabaq node start-public.js` |
+| Tailscale Funnel | free, no card | non-commercial use only; the address is `https://<pc-name>.<tailnet>.ts.net` | `PUBLIC_URL=https://<pc-name>.<tailnet>.ts.net node start-public.js` (with `tailscale funnel` running) |
+| ngrok free domain | free ngrok account | 1 GB of traffic a month (about 9 hours of reciting at 16 kHz); one free static domain | `PUBLIC_URL=https://<name>.ngrok-free.app node start-public.js` (with `ngrok http` running) |
+| Quick tunnel (today) | free, no account | new address on every restart | `node start-public.js` |
+
+**Cloudflare named tunnel** (needs your Cloudflare account and a domain added to it):
+1. Install `cloudflared` and log in once: `cloudflared tunnel login` (opens the browser; pick the domain).
+2. `cloudflared tunnel create sabaq` (makes the tunnel and its credentials file in `%USERPROFILE%\.cloudflared`).
+3. `cloudflared tunnel route dns sabaq sabaq.your.domain` (the address points at the tunnel).
+4. Create `%USERPROFILE%\.cloudflared\config.yml`:
+   ```
+   tunnel: sabaq
+   credentials-file: C:\Users\<you>\.cloudflared\<tunnel-id>.json
+   ingress:
+     - hostname: sabaq.your.domain
+       service: http://localhost:8787
+     - service: http_status:404
+   ```
+5. `cd server && set PUBLIC_URL=https://sabaq.your.domain&& set TUNNEL_NAME=sabaq&& node start-public.js`. It starts
+   `cloudflared tunnel run sabaq` itself and restarts it if it exits or stops answering.
+
+**Tailscale Funnel** (free Tailscale account; personal use only):
+1. Install Tailscale on the PC and sign in. In the admin console, turn on HTTPS certificates and allow Funnel for
+   this machine.
+2. `tailscale funnel --bg 8787` (the PC's speech server, public at `https://<pc-name>.<tailnet>.ts.net`).
+3. `cd server && set PUBLIC_URL=https://<pc-name>.<tailnet>.ts.net&& node start-public.js`.
+
+**ngrok free domain** (free ngrok account; 1 GB a month):
+1. Install ngrok, `ngrok config add-authtoken <your token>`, and claim the free static domain in the ngrok dashboard.
+2. `ngrok http --url=<name>.ngrok-free.app 8787` (keep it running).
+3. `cd server && set PUBLIC_URL=https://<name>.ngrok-free.app&& node start-public.js`.
+
+`start-public.js` publishes only from the `main` branch (that is what the website serves); on any other branch it
+writes and pushes nothing and says why. Its other settings: `PUBLISH=0` only prints the address, `REPO` is the
+repository to publish in, `HEALTH_TRIES` (60) is how many seconds a new address gets to answer `/health` with
+`ready: true` before it is not published, `CHECK_SECS` (60) is the time between checks of the public address.
+
+### Alerts when something goes wrong
+
+Off until you choose where they go. Set `NOTIFY_URL` before `node start-public.js` (the speech server it starts
+uses the same setting). The simplest free choice: install the **ntfy** app on the phone, subscribe to a long topic
+name nobody would guess, and use `NOTIFY_URL=https://ntfy.sh/<that-topic>`. Any webhook works too, with
+`NOTIFY_FORMAT=json` (`{ "event", "text", "time" }`); the default is plain text with a `Title` header.
+
+| Event | When |
+|---|---|
+| `tunnel-down` | the public address failed 3 checks in a row (a new tunnel is opened) |
+| `tunnel-back` | it answers again (with its address) |
+| `published` / `not-published` | a new address was published, or was not (it never answered, the branch is not `main`, or the push failed) |
+| `model-failed` | a speech model did not load |
+| `server-error` | the speech server stopped on an error |
+| `phones-lost` | 3 phones reported losing the server within 5 minutes |
+| `slow-queue` | the queue wait's 90th percentile was over 2 s for a minute |
+
+At most one message per event every 10 minutes; each gives up after 5 s and never stops the server. Messages carry
+the event, the time, counts and the public address only: never audio and never recited text.
 
 ### Measured (November 2026, Al-Mulk 1–5, phone CPU emulated at 4× slower, server on this PC)
 
@@ -246,6 +326,40 @@ Disconnect test (server killed 14 s in): reconnected by itself, 60/60 words foll
    a different word, a word 1–2 letters off, or a skipped word misses by 12 or more in 95–100%. An added word is
    mostly left to the steps below. Word gaps are ignored, so a join (wasl) or the Quran's own spelling (أمن for
    أم من) is no difference. Each decision is reported to the server log as `phone check`.
+
+   **Calibration, December 2026** (`node tests/score-calib.cjs`, server on 8789): 2,442 correct words by 6 reciters
+   (Al-Fatiha, Al-Haqqa 1–12, An-Nazi'at, 'Abasa; 402 of them in the long-madd ayahs 1:1–7, 69:1–3, 79:34–36,
+   80:33–37), 642 planted substitutions (a word of the Quran unlike the right one) and 636 planted near misses (one
+   consonant of the word changed, as in الجنوب for الجنود). Each cell: correct words called *slip* / substitutions
+   called *fits* / substitutions called *slip* (caught by the check itself). The last row: near misses called *slip*.
+
+   | FIT \ SLIP | 8 | 10 | 11 | **12** | 13 | 14 |
+   |---|---|---|---|---|---|---|
+   | 3, **4**, 5 or 6 (the same) | 1.31 / 0 / 100% | 0.74 / 0 / 99.84% | 0.61 / 0 / 99.84% | **0.57 / 0 / 99.69%** | 0.49 / 0 / 99.22% | 0.41 / 0 / 99.22% |
+   | near misses caught | 99.53% | 98.90% | 98.90% | **98.11%** | 96.86% | 95.28% |
+
+   No substitution and no near miss is called *fits* at any of these settings. FIT and SLIP stay at **4 and 12**.
+   SLIP 13 or 14 would spare 2 or 4 of the 14 correct words called *slip*, but 8 or 18 more near misses (1.3 or 2.8
+   points) and 3 more substitutions would then be left to the second reading, a model trained on the Quran's text
+   that tends to write the right word. Of those 14 words, 3 are one bad cut of the audio (Alafasy 1:6,
+   cost 44 and more) and 6 are الصاخة (80:33), one per reciter: the fast model writes it الصه, swallowing the held ا
+   and the doubled خ. So the app no longer takes a *slip* from a reading that wrote the word with letters left out
+   and none added: the second reading decides (`swallowed` in `wordCheck`). Two candidate scores were measured
+   (`costX` in `server/ctc-score.js`): the cost per letter-frame (the CTC score normalised without blank frames,
+   Bluche et al. 2020) at best calls 0.37% *slip* but catches 99.07% and only 65% of near misses;
+   an entropy-based confidence (Laptev and Ginsburg 2022) hardly separates them (median 0.995 for correct words,
+   0.992 for substitutions), and as a gate on *slip* (conf 0.5 or more) spares one word of 14 but leaves 2 more substitutions and 2 more
+   near misses uncaught. Neither was adopted.
+   Join rule added from the same test: the last word's final ه may go unsaid on a word with al- (a ta marbuta stopped
+   on is a soft ه; al- rules out the pronoun ه, so علي for عليه is still a difference):
+   الحاقة (69:1–2) is no longer called a slip, and no substitution changed.
+   From `tests/sessions-madd.cjs` (Husary and Minshawi, 1:1–7, 69:1–3, 79:34–36, 80:33–37): going back to an
+   earlier phrase now reaches 22 s of audio (Husary's 80:33–34 is 19 s; it was 14 s, so الصاخة written الصه was
+   stopped without the second reading ever hearing it); a near word at a phrase's end only waits for the next phrase
+   if the word after the stop was not heard before it (الحاقة ends both 69:2 and 69:3); and a word written with
+   letters left out (الح for الحاقة) while the place was still being found is "not clearly heard", not a slip. The
+   word check is then asked about the audio of those phrases (still on the phone, up to 22 s): if the right words fit
+   it (they did, at 0.15 and 0.86, for Husary's الحاقة), the word was said and the mark goes (`recheck`).
 4. A second, different model (Whisper) reads the audio again, with the end of the previous phrase in front. If
    Whisper loops (a repeated 3-word run) or returns nothing, the fast model re-reads with that context instead.
 5. **The right audio:** if the suspected word was heard in an earlier phrase (fast recitation can cut a phrase
@@ -283,9 +397,15 @@ pauses, restarts, skipped and wrong words, and taps on the mic, and records what
 
 Tests:
 ```
-node tests/engine.test.js     # 90 scenario tests, incl. teacher mode, moving on, fast joined words
+node tests/engine.test.js     # 113 scenario tests, incl. teacher mode, moving on, fast joined words, "I said it right"
 node tests/sessions.cjs       # realistic sessions through the real mic path (needs Playwright; see the file)
 node tests/stress.test.js     # 60,000-word noisy-recitation simulation
+node tests/overrule.cjs       # "I said it right" on the simulated iPhone, and the same audio again (remembered)
+node tests/score-calib.cjs    # the word check's threshold table (2,442 correct words, 642 substitutions)
+SESS="$PWD/tests/sessions-madd.cjs" node tests/run-sess.cjs   # long madds by slow reciters: no stop, no mark
+node tests/start-public.test.js   # publishing the address: stub cloudflared, a temporary repository (no network)
+node tests/notify.test.js         # the alerts: formats, one per event per 10 minutes, 5 s timeout, no recited text
+node tests/fallback-line.cjs      # "Sabaq's fast server cannot be reached" and its Retry, on the simulated iPhone
 ```
 
 ### Testing on a real iPhone
@@ -338,6 +458,17 @@ red line under it and a ✓ ("mistake, then fixed"), so you can see afterwards w
 had to give you that you then went past stays red ("needed help"); both are in the review list at the end.
 
 A retry the recogniser hears slightly differently is accepted, as long as it isn't the same mistake again.
+
+**"I said it right", in one tap.** While you are stopped, a small *I said it right* button sits at the end of the
+status line (it never changes the line's height). Tap it when you know you said the word right: the stop ends, the
+qari is cut off, the word counts as recited, and Sabaq follows you from the next word. The same button is in any
+marked word's dialog. The summary counts these words ("word you marked as said right"), and each one is reported to
+the server log as `overruled`, with what was heard and the word check's scores, so false stops can be studied.
+
+Sabaq remembers the correction on this phone (`sabaq.overruled` in the browser's storage, at most 500): if the same
+word is later heard **exactly the same way** again, it is not stopped but marked amber ("Said right before"), and
+counted in the summary. Any other mistake at that word still stops you. *Forget this correction* in the word's dialog,
+or *Forget my corrections* under the keyboard button (the settings), undoes it.
 
 * Words you were already saying when the sound played do not set it off again; if you keep going anyway, it signals again after 5 words.
 * Restarts never stop you. Spelling-only differences (داود / داوود) never stop you.

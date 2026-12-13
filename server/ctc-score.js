@@ -107,9 +107,16 @@ export async function loadScorer(modelFile, tokensFile, threads = 2) {
       if (gaps) push(' ', '', k > 0);
       const sun = /^([وفبك]?)ال[تثدذرزسشصضطظلن]/.exec(w), lam = sun ? sun[1].length + 1 : -1;
       const next = words[k + 1] ? fold(words[k + 1])[0] : '';
+      // (and the last word's final ه may go unsaid: a ta marbuta stopped on (waqf) is a soft ه, often too faint for
+      // the model after a long madd. Measured by tests/score-calib.cjs: الصاخة (80:33) was called a slip for all 6
+      // reciters, الحاقة (69:1-2) and القارعة (69:4) for 3 more)
+      // (only a word with al-, which cannot carry the pronoun ه: علي for عليه stays a difference. And of more than
+      // 4 letters, or الله: so does الي for اليه, which only looks like a word with al-)
+      const stem = w.replace(/^[وفبك](?=ال)/, '');
+      const end = k === words.length - 1 && /^ال/.test(stem) && (stem.length > 4 || stem === 'الله');
       for (let i = 0; i < w.length; i++) {
         const last = i === w.length - 1;
-        push(w[i], last && w[i] === 'ه' ? 'ت' : '', (i === 0 && w[i] === 'ا' && w.length > 2) || i === lam || (last && w[i] === 'ن' && w.length > 2 && 'يرملون'.includes(next)));
+        push(w[i], last && w[i] === 'ه' ? 'ت' : '', (i === 0 && w[i] === 'ا' && w.length > 2) || i === lam || (last && w[i] === 'ن' && w.length > 2 && 'يرملون'.includes(next)) || (end && last && w[i] === 'ه' && w.length > 3));
       }
     });
     return { ch, alt, opt, L: ch.length };
@@ -160,6 +167,59 @@ export async function loadScorer(modelFile, tokensFile, threads = 2) {
       [B, nB] = [nB, B]; [K, nK] = [nK, K]; [Kt, nKt] = [nKt, Kt];
     }
     return free1 <= NEG / 2 ? 1e9 : Math.max(0, best - free1);
+  }
+  // Two candidate scores next to cost(), for tests/score-calib.cjs (asked for with {extra: 1} on a 'score' request;
+  // the app does not use them). The same alignment as cost() (no word gaps), also counting along the best path:
+  //  - nb: the cost per frame in which the words write a letter (a piece that is not "nothing new"): the CTC score
+  //    normalised without blank frames (Bluche et al. 2020, eq. 26), so a long madd (many frames) or a short word is
+  //    judged per letter-frame, not in total;
+  //  - conf: how sure the model is over the frames the words take, 1 - entropy / log(V) averaged over them (the
+  //    entropy-based confidence of Laptev and Ginsburg 2022, Gibbs entropy, linear normalisation). A garbled stretch
+  //    (the model unsure of every piece) has a low conf; a clear word said differently, a high one.
+  function costX({ lp, T }, words) {
+    const { ch, alt, opt, L } = letters(words, false), str = strN, empty = emptyN;
+    const starts = Array.from({ length: L }, () => []);
+    const ends = (p, j, i, out) => { if (j === p.length) { out.push(i); return; } if (i >= L) return; if (p[j] === ch[i] || (alt[i] && p[j] === alt[i])) ends(p, j + 1, i + 1, out); if (opt[i] && j > 0) ends(p, j, i + 1, out); };
+    for (let k = 0; k < V; k++) { const p = str[k]; if (!p) continue; for (let i = 0; i < L; i++) { if (p[0] !== ch[i] && p[0] !== alt[i]) continue; const out = []; ends(p, 0, i, out); for (const j of new Set(out)) starts[i].push(k, j); } }
+    const NEG = -1e30, LNV = Math.log(V);
+    // per state: score; letter frames (nf), frames inside the words (nr) and the sum of their confidence (cs)
+    const mk = () => ({ s: new Float64Array(L + 1).fill(NEG), nf: new Int32Array(L + 1), nr: new Int32Array(L + 1), cs: new Float64Array(L + 1) });
+    let B = mk(), K = mk(), Kt = new Int32Array(L + 1).fill(-1), nB = mk(), nK = mk(), nKt = new Int32Array(L + 1);
+    const cp = (D, i, S, j, f, r, c) => { D.nf[i] = S.nf[j] + f; D.nr[i] = S.nr[j] + r; D.cs[i] = S.cs[j] + c; };
+    const skip = (B, K) => { for (let i = 0; i < L; i++) if (opt[i]) { const fromK = K.s[i] > B.s[i], v = fromK ? K.s[i] : B.s[i]; if (v > B.s[i + 1]) { B.s[i + 1] = v; cp(B, i + 1, fromK ? K : B, i, 0, 0, 0); } } };
+    let free0 = 0, free1 = NEG, best = 0, F = { nf: 0, nr: 0, cs: 0 };
+    for (let t = 0; t < T; t++) {
+      const o = t * V; let G = -Infinity, E = -Infinity, H = 0;
+      for (let v = 0; v < V; v++) { const x = lp[o + v]; if (x > G) G = x; if (empty[v] && x > E) E = x; if (x > -30) H -= Math.exp(x) * x; }
+      const conf = Math.max(0, 1 - H / LNV);
+      best += G;
+      if (free0 > B.s[0]) { B.s[0] = free0; B.nf[0] = 0; B.nr[0] = 0; B.cs[0] = 0; }
+      skip(B, K);
+      nB.s.fill(NEG); nK.s.fill(NEG); nKt.fill(-1);
+      for (let i = 0; i <= L; i++) {
+        const fromK = K.s[i] > B.s[i], stay = fromK ? K.s[i] : B.s[i], inside = i > 0 && i < L ? 1 : 0;
+        if (stay > NEG) { nB.s[i] = stay + E; cp(nB, i, fromK ? K : B, i, 0, inside, inside * conf); }
+        if (K.s[i] > NEG) { const c = K.s[i] + lp[o + Kt[i]]; if (c > nK.s[i]) { nK.s[i] = c; nKt[i] = Kt[i]; cp(nK, i, K, i, 1, 1, conf); } }
+      }
+      for (let i = 0; i < L; i++) {
+        const st = starts[i]; if (!st.length) continue;
+        for (let q = 0; q < st.length; q += 2) {
+          const k = st[q], j = st[q + 1];
+          const S = Kt[i] === k ? B : K.s[i] > B.s[i] ? K : B, from = S.s[i];
+          if (from <= NEG) continue;
+          const c = from + lp[o + k];
+          if (c > nK.s[j]) { nK.s[j] = c; nKt[j] = k; cp(nK, j, S, i, 1, 1, conf); }
+        }
+      }
+      skip(nB, nK);
+      free0 += G;
+      const a = free1 + G, b = nB.s[L], d = nK.s[L];
+      if (b >= a && b >= d) { free1 = b; F = { nf: nB.nf[L], nr: nB.nr[L], cs: nB.cs[L] }; } else if (d >= a) { free1 = d; F = { nf: nK.nf[L], nr: nK.nr[L], cs: nK.cs[L] }; } else free1 = a;
+      [B, nB] = [nB, B]; [K, nK] = [nK, K]; [Kt, nKt] = [nKt, Kt];
+    }
+    if (free1 <= NEG / 2) return { cost: 1e9, nb: 1e9, conf: 0 };
+    const cost = Math.max(0, best - free1);
+    return { cost, nb: cost / Math.max(1, F.nf), conf: F.nr ? F.cs / F.nr : 0, nf: F.nf };
   }
   // The model's own reading, with when it wrote its last letter (seconds from the start of the audio)
   function reading({ lp, T }) {
@@ -228,5 +288,5 @@ export async function loadScorer(modelFile, tokensFile, threads = 2) {
     const begun = bi > ws[w];
     return { w, begun, at: begun && be >= 0 ? +(be * 0.08).toFixed(2) : null, done: wordOf[bi - 1] + (bi === ws[wordOf[bi - 1] + 1] ? 1 : 0), excess: +Math.max(0, best - bs).toFixed(2), frames: T };
   }
-  return { logprobs, greedy, reading, cost, track, V, BLANK };
+  return { logprobs, greedy, reading, cost, costX, track, V, BLANK };
 }

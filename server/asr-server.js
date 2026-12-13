@@ -25,6 +25,7 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer } from 'ws';
 import { pipeline, env } from '@huggingface/transformers';
 import { loadScorer } from './ctc-score.js';
+import { notify } from './notify.js';
 
 const require = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -34,7 +35,9 @@ const PORT = +process.env.PORT || 8787;
 //   PORT, THREADS (model threads), PAD (seconds of faint noise after a live reading, default 0.6),
 //   MAX_CONNS (simultaneous reciters, default 24), MAX_JOBS (queued phrase readings + double-checks per reciter,
 //   default 6), ORIGINS (comma list of sites allowed to connect, e.g. https://hassaanth.github.io; empty = any),
-//   LOG_EVERY (seconds between activity summaries, default 60; 0 = off)
+//   LOG_EVERY (seconds between activity summaries, default 60; 0 = off),
+//   NOTIFY_URL / NOTIFY_FORMAT (alerts to the owner, see notify.js: a model failed to load, the server stopped on an
+//   error, 3 phones reported losing the server within 5 minutes, the queue wait's p90 above 2 s for a minute)
 const MAX_CONNS = +process.env.MAX_CONNS || 24;
 const MAX_JOBS = +process.env.MAX_JOBS || 6;
 const ORIGINS = (process.env.ORIGINS || '').split(',').map(x => x.trim()).filter(Boolean);
@@ -114,23 +117,32 @@ let warm = 0, LANES = 1, NAMES = {};
 const t0 = Date.now();
 const loading = (async () => {
   let ctc = null;
-  try { ctc = await loadCtc(); } catch (e) { console.error('FastConformer not available (' + e.message + '); using Whisper only.'); }
+  try { ctc = await loadCtc(); } catch (e) { console.error('FastConformer not available (' + e.message + '); using Whisper only.'); notify('model-failed', 'The fast model (FastConformer) did not load; the server reads with Whisper only, more slowly.'); }
   const whisper = await loadWhisper(MODEL);
   if (ctc) { read$.fast = ctc; read$.slow = whisper; LANES = 2; NAMES = { live: 'fastconformer-ctc', final: 'fastconformer-ctc', verify: 'whisper-base' }; if (scorer) NAMES.score = 'fastconformer-ctc'; }
   else { read$.fast = await loadWhisper(FALLBACK_LIVE); read$.slow = whisper; LANES = 1; NAMES = { live: 'whisper-tiny', final: 'whisper-base', verify: 'whisper-base' }; }
   const t = Date.now(); await read$.fast(new Float32Array(16000)); warm = Date.now() - t;
   console.log(`models ready in ${((Date.now() - t0) / 1000).toFixed(1)} s: ${JSON.stringify(NAMES)}, ${FAST_THREADS}/${THREADS} threads; a live reading costs ~${warm} ms`);
 })();
+loading.catch(() => notify('model-failed', 'A Whisper model did not load: the speech server cannot read audio.'));
 // which model reads which kind of job
 const modelFor = kind => (NAMES.live === 'fastconformer-ctc' ? (kind === 'verify' ? read$.slow : read$.fast) : (kind === 'partial' ? read$.fast : read$.slow));
 const laneFor = kind => (kind === 'track' || (kind === 'score' && scorer && LANES >= 2) ? 'track' : LANES >= 2 ? (kind === 'verify' ? 'slow' : 'fast') : 'one');
 
 // rolling timings per kind of reading (for /health and the log): model time, and wait from audio in to model start
-const stats = { started: Date.now(), jobs: 0, errors: 0, dropped: 0, refused: 0, by: {} };
+const stats = { started: Date.now(), jobs: 0, errors: 0, dropped: 0, refused: 0, ulaw: 0, by: {} };
+const recentWaits = []; // [time, wait] of the readings finished in the last minute (for the slow-queue alert)
 function note(kind, ms, wait) {
+  if (kind !== 'verify') recentWaits.push([Date.now(), wait]); // (Whisper's double-checks may wait: nobody waits on them)
   const b = stats.by[kind] || (stats.by[kind] = { n: 0, ms: [], wait: [] });
   b.n++; b.ms.push(ms); b.wait.push(wait); if (b.ms.length > 200) { b.ms.shift(); b.wait.shift(); }
 }
+// (the alert: the wait from audio in to model start, p90 over the last minute, above 2 s with at least 5 readings)
+setInterval(() => {
+  const since = Date.now() - 60000; while (recentWaits.length && recentWaits[0][0] < since) recentWaits.shift();
+  const p = pct(recentWaits.map(x => x[1]), 0.9);
+  if (recentWaits.length >= 5 && p > 2000) notify('slow-queue', 'Queue wait p90 ' + p + ' ms over the last minute (' + recentWaits.length + ' readings, ' + wss.clients.size + ' connected).');
+}, 60000).unref();
 const pct = (a, q) => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; };
 const summary = () => Object.fromEntries(Object.entries(stats.by).map(([k, b]) => [k, { n: b.n, msMedian: pct(b.ms, 0.5), msP90: pct(b.ms, 0.9), waitMedian: pct(b.wait, 0.5), waitP90: pct(b.wait, 0.9) }]));
 const queue = [];
@@ -205,13 +217,15 @@ async function run(job, lane) {
   busy[lane] = true; lastServed[lane] = job.ws;
   const t = Date.now();
   let text = '', gap = null, error;
-  let costs, track;
+  let costs, track, extra;
   try {
     // frame-by-frame following: where in the expected words the reciter is now (see trackJob)
     if (job.kind === 'track') {
       const lp = await scorer.logprobs(job.audio), tr = scorer.track(lp, job.win.words, 0, 0.5);
       if (tr) track = { base: job.win.base, w: tr.w, begun: tr.begun, excess: tr.excess };
-    } else if (job.kind === 'score') { if (!scorer) throw new Error('no word check'); const lp = await scorer.logprobs(job.audio); costs = job.windows.map(w => +scorer.cost(lp, w).toFixed(2)); }
+    } else if (job.kind === 'score') { if (!scorer) throw new Error('no word check'); const lp = await scorer.logprobs(job.audio); costs = job.windows.map(w => +scorer.cost(lp, w).toFixed(2));
+      // (the candidate scores, for tests/score-calib.cjs only: see ctc-score.js costX)
+      if (job.extra) extra = job.windows.map(w => { const x = scorer.costX(lp, w); return { c: +x.cost.toFixed(2), nb: +x.nb.toFixed(4), conf: +x.conf.toFixed(4), nf: x.nf }; }); }
     else { const r = await modelFor(job.kind)(job.audio); if (typeof r === 'string') text = r; else { text = r.text; gap = r.gap == null ? null : Math.max(0, r.gap - (job.pad || 0) / 16000); } }
   } catch (e) { error = String((e && e.message) || e); }
   busy[lane] = false;
@@ -219,10 +233,17 @@ async function run(job, lane) {
   stats.jobs++; if (error) { stats.errors++; log('reading failed (' + job.kind + '):', error); } note(job.kind, ms, wait);
   // timings: wait = from the newest audio arriving to the model starting on it; ms = the model's own time;
   // cap = the phone's clock stamp of that audio, sent back so the phone can measure the whole round trip
-  if (job.ws.readyState === 1) job.ws.send(JSON.stringify({ type: 'result', id: job.id, kind: job.kind, seg: job.seg, text, gap, costs, track, whole: job.whole, len: job.len != null ? job.len : job.audio.length - (job.pad || 0), skip: job.skip || undefined, error, ms, wait, cap: job.cap, secs: (job.audio.length - (job.pad || 0)) / 16000 }));
+  if (job.ws.readyState === 1) job.ws.send(JSON.stringify({ type: 'result', id: job.id, kind: job.kind, seg: job.seg, text, gap, costs, extra, track, whole: job.whole, len: job.len != null ? job.len : job.audio.length - (job.pad || 0), skip: job.skip || undefined, error, ms, wait, cap: job.cap, secs: (job.audio.length - (job.pad || 0)) / 16000 }));
   pump();
 }
 loading.then(pump);
+
+// Phones that lost this server and fell back to their own model (report('server-lost')): 3 within 5 minutes = an alert
+const lostAt = [];
+function lostReport() {
+  const now = Date.now(); lostAt.push(now); while (lostAt[0] < now - 5 * 60000) lostAt.shift();
+  if (lostAt.length >= 3) { notify('phones-lost', lostAt.length + ' reports from phones that lost the speech server in 5 minutes.'); lostAt.length = 0; }
+}
 
 // ---- the website (same files GitHub Pages serves)
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.mp3': 'audio/mpeg' };
@@ -231,9 +252,11 @@ const server = http.createServer((req, res) => {
   let name = decodeURIComponent(req.url.split('?')[0]).replace(/^\/+/, '') || 'index.html';
   // (the Sabaq website on GitHub Pages checks this from its own address: allow it)
   if (name === 'health') { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin' }); const m = process.memoryUsage();
-    res.end(JSON.stringify({ ready: !!(read$.fast && read$.slow) && !closing, warm, queued: queue.length, models: NAMES, stream: LANES >= 2 ? 3 : 2,
+    // backlog: readings waiting, and how long the oldest has waited (ms)
+    const oldest = queue.reduce((m, j) => (j.rx && j.rx < m ? j.rx : m), Infinity);
+    res.end(JSON.stringify({ ready: !!(read$.fast && read$.slow) && !closing, warm, queued: queue.length, backlog: { jobs: queue.length, oldestMs: oldest === Infinity ? 0 : Date.now() - oldest }, models: NAMES, stream: LANES >= 2 ? 3 : 2,
       conns: wss.clients.size, maxConns: MAX_CONNS, busy, threads: THREADS, cores: CORES, uptime: Math.round((Date.now() - stats.started) / 1000),
-      rssMB: Math.round(m.rss / 1048576), heapMB: Math.round(m.heapUsed / 1048576), jobs: stats.jobs, errors: stats.errors, refused: stats.refused, timings: summary() })); return; }
+      rssMB: Math.round(m.rss / 1048576), heapMB: Math.round(m.heapUsed / 1048576), jobs: stats.jobs, errors: stats.errors, refused: stats.refused, ulaw: stats.ulaw, timings: summary() })); return; }
   // a phone's short technical report (see report() in app.js): logged, nothing kept
   if (name === 'report') {
     const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type', 'access-control-allow-methods': 'POST' };
@@ -241,7 +264,7 @@ const server = http.createServer((req, res) => {
     if (req.method !== 'POST') { res.writeHead(405, cors); res.end(); return; }
     let body = '';
     req.on('data', c => { if (body.length < 4000) body += c; });
-    req.on('end', () => { res.writeHead(204, cors); res.end(); let j = null; try { j = JSON.parse(body); } catch (e) { /* not ours */ } if (j && typeof j.what === 'string') log('phone ' + j.what.slice(0, 20) + ':', JSON.stringify(j).slice(0, 600)); });
+    req.on('end', () => { res.writeHead(204, cors); res.end(); let j = null; try { j = JSON.parse(body); } catch (e) { /* not ours */ } if (j && typeof j.what === 'string') { log('phone ' + j.what.slice(0, 20) + ':', JSON.stringify(j).slice(0, 600)); if (j.what === 'server-lost') lostReport(); } });
     return;
   }
   // Recording for testing (the page opened with ?record=1; kept only when this server runs with RECORD=1): 16 kHz
@@ -278,10 +301,18 @@ const server = http.createServer((req, res) => {
 //   {t:'chunk', seg} + pcm         more audio of phrase `seg` (each sample is sent once)
 //   {t:'run', id, kind, seg, len}  read phrase `seg` from its start up to `len` samples (live or final)
 //   {t:'full', id, kind, seg} + pcm read this audio as it is (the double-check, with its own context)
+//   {t:'ping'}                     answered at once with {type:'pong'} (the phone checks a silent connection is alive)
+// A header with enc:'ulaw' carries 8-bit mu-law (G.711) instead of 16-bit samples: the phone sends that when its
+// connection falls behind (half the bytes). The 'ready' message says this server reads it (enc) and answers pings.
 const PAD = Math.round(16000 * (process.env.PAD != null ? +process.env.PAD : 0.6));
 const NOISE = new Float32Array(PAD); { let x = 12345; for (let i = 0; i < PAD; i++) { x = (x * 1103515245 + 12345) >>> 0; NOISE[i] = (x / 4294967296 - 0.5) * 0.003; } }
+const ULAW = new Float32Array(256);
+for (let i = 0; i < 256; i++) { const u = ~i & 0xff, t = (((u & 0x0f) << 3) + 0x84) << ((u & 0x70) >> 4); ULAW[i] = ((u & 0x80) ? 0x84 - t : t - 0x84) / 32768; }
 // (a message's bytes can sit at an odd position in memory, where 16-bit samples can't be read in place: copy them)
-const toFloat = (pcm) => { if (pcm.byteOffset % 2) pcm = Buffer.from(pcm); const s = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length >> 1); const a = new Float32Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s[i] / 32768; return a; };
+const toFloat = (pcm, enc) => {
+  if (enc === 'ulaw') { stats.ulaw++; const a = new Float32Array(pcm.length); for (let i = 0; i < pcm.length; i++) a[i] = ULAW[pcm[i]]; return a; }
+  if (pcm.byteOffset % 2) pcm = Buffer.from(pcm); const s = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length >> 1); const a = new Float32Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s[i] / 32768; return a;
+};
 let closing = false;
 const wss = new WebSocketServer({ server, path: '/asr', maxPayload: 16000 * 2 * 32 + 4096,
   verifyClient: (info, cb) => {
@@ -298,7 +329,7 @@ wss.on('connection', (ws, req) => {
   log('reciter connected (' + wss.clients.size + ' open)' + (req && req.headers.origin ? ' from ' + req.headers.origin : ''));
   const segs = new Map(); // seg -> { parts: Float32Array[], len }
   ws.segs = segs; ws.live = null;
-  const hello = () => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'ready', warm, threads: 0, server: true, lanes: LANES, models: NAMES, stream: LANES >= 2 ? 3 : 2, score: scorer ? 1 : 0, track: TRACK && scorer && LANES >= 2 ? 1 : 0 }));
+  const hello = () => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'ready', warm, threads: 0, server: true, lanes: LANES, models: NAMES, stream: LANES >= 2 ? 3 : 2, score: scorer ? 1 : 0, track: TRACK && scorer && LANES >= 2 ? 1 : 0, enc: ['ulaw'], ping: 1 }));
   if (read$.fast && read$.slow) hello(); else loading.then(hello);
   ws.on('message', (data, isBinary) => { try { onMessage(data, isBinary); } catch (e) { console.error('bad message:', e && e.message); } });
   const onMessage = (data, isBinary) => {
@@ -307,12 +338,13 @@ wss.on('connection', (ws, req) => {
     const n = buf.readUInt32LE(0);
     let head; try { head = JSON.parse(buf.subarray(4, 4 + n).toString('utf8')); } catch (e) { return; }
     const pcm = buf.subarray(4 + n);
+    if (head.t === 'ping') { ws.send(JSON.stringify({ type: 'pong' })); return; }
     if (head.t === 'chunk') {
       let s = segs.get(head.seg);
       if (!s) { s = { parts: [], len: 0 }; segs.set(head.seg, s); while (segs.size > 8) segs.delete(segs.keys().next().value); }
       // (one phrase holds at most 40 s: the phone cuts phrases at 25 s, so more is a broken client)
       if (s.len > 16000 * 40) return;
-      const a = toFloat(pcm); s.parts.push(a); s.len += a.length; s.rx = Date.now(); s.cap = head.cap;
+      const a = toFloat(pcm, head.enc); s.parts.push(a); s.len += a.length; s.rx = Date.now(); s.cap = head.cap;
       // {live: 1}: the phrase being recited now, streamed; whole: its audio ends in a short pause
       if (head.live && LANES >= 2) {
         if (!ws.live || ws.live.seg !== head.seg) { if (ws.live && head.seg < ws.live.seg) return; ws.live = { seg: head.seg, done: 0, whole: false, doneWhole: false, win: ws.live && ws.live.win }; }
@@ -333,7 +365,7 @@ wss.on('connection', (ws, req) => {
       const ok = Array.isArray(head.windows) && head.windows.length && head.windows.length <= 8 && head.windows.every(w => Array.isArray(w) && w.length && w.length <= 8 && w.every(x => typeof x === 'string' && x.length <= 40));
       if (!ok || !scorer || head.t !== 'full') { ws.send(JSON.stringify({ type: 'result', id: head.id, kind: 'score', seg: head.seg, error: 'no word check' })); return; }
     }
-    if (head.t === 'full') audio = toFloat(pcm);
+    if (head.t === 'full') audio = toFloat(pcm, head.enc);
     else {
       const s = segs.get(head.seg); if (!s) return;
       const len = Math.min(head.len || s.len, s.len);
@@ -356,7 +388,7 @@ wss.on('connection', (ws, req) => {
     if (head.kind !== 'partial' && queue.filter(j => j.ws === ws && j.kind !== 'partial').length >= MAX_JOBS) {
       stats.dropped++; ws.send(JSON.stringify({ type: 'result', id: head.id, kind: head.kind, seg: head.seg, text: '', error: 'busy' })); return;
     }
-    queue.push({ ws, id: head.id, kind: head.kind, seg: head.seg, whole: head.whole, pad: head.pad || 0, audio, rx: Date.now(), cap: head.cap, windows: head.windows });
+    queue.push({ ws, id: head.id, kind: head.kind, seg: head.seg, whole: head.whole, pad: head.pad || 0, audio, rx: Date.now(), cap: head.cap, windows: head.windows, extra: head.kind === 'score' && head.extra === 1 });
     pump();
   };
   ws.on('close', () => { log('reciter left (' + wss.clients.size + ' open)'); segs.clear(); lives.delete(ws); for (let i = queue.length - 1; i >= 0; i--) if (queue[i].ws === ws) queue.splice(i, 1); });
@@ -377,4 +409,10 @@ function shutdown(sig) {
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
+// Stopped by an error nobody caught: logged, the owner told (up to 5 s), then exit (a process manager restarts it)
+process.on('uncaughtException', e => {
+  log('stopped on an error:', e && (e.stack || e.message || e));
+  const t = setTimeout(() => process.exit(1), 5500);
+  notify('server-error', 'The speech server stopped on an error (' + String((e && e.code) || (e && e.name) || 'error').slice(0, 40) + ').').finally(() => { clearTimeout(t); process.exit(1); });
+});
 process.on('unhandledRejection', e => { stats.errors++; log('unhandled:', e && (e.stack || e.message || e)); });

@@ -1,6 +1,6 @@
 // Plain static server (like GitHub Pages: no special headers) for the built site.
 const http = require('http'), fs = require('fs'), path = require('path');
-const ROOT = process.argv[2], PORT = +process.argv[3] || 5175;
+const ROOT = path.resolve(process.argv[2]), PORT = +process.argv[3] || 5175;
 const TYPES = { '.js': 'text/javascript; charset=utf-8', '.html': 'text/html; charset=utf-8', '.mp3': 'audio/mpeg' };
 http.createServer((req, res) => {
   let p = decodeURIComponent(req.url.split('?')[0]);

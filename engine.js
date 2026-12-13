@@ -320,6 +320,7 @@
       this.noRewindBefore = 0; // words before this index in q have already been re-read once after locating
       this.journal = [];      // recent marks, with what each word was before (to undo a move between alike ayahs)
       this.overruled = new Set(); // words the reciter said were right ("I said it right"): they count as recited
+      this.onMark = null;     // the app's: called with (position, state) for every judgement that marks a word (a clone keeps it)
       // What the reciter said was right before, remembered by the app: position -> Set of what was heard there
       // (normalised, no spaces). The same word heard the same way again is "not clearly heard", never a stop.
       this.trust = null;
@@ -346,7 +347,7 @@
       t.events = []; t.stats = Object.assign({}, this.stats); t.sawBismillah = this.sawBismillah;
       t.strict = this.strict; t.stopped = this.stopped; t.fixed = new Set(this.fixed); t.flagged = new Set(this.flagged);
       t.heardCount = this.heardCount; t.stopHeard = this.stopHeard; t.stopWord = this.stopWord; t.attempts = this.attempts; t.noRewindBefore = this.noRewindBefore; t.letContinue = this.letContinue; t.hint = this.hint; t.stopQ = this.stopQ; t.journal = this.journal.slice();
-      t.overruled = new Set(this.overruled); t.trust = this.trust; t.recalled = new Set(this.recalled); t.prompted = new Set(this.prompted);
+      t.overruled = new Set(this.overruled); t.trust = this.trust; t.recalled = new Set(this.recalled); t.prompted = new Set(this.prompted); t.onMark = this.onMark;
       t.kept = this.kept.slice(); t.touched = new Set(this.touched); t.ver = this.ver; t.all = this.all;
       return t;
     }
@@ -409,6 +410,7 @@
       if (this.journal.length > 64) this.journal.shift();
       // A word already recited correctly is never downgraded on a later pass by a soft judgement.
       if (prev === CORRECT && (st === CLOSE || st === UNCLEAR || st === MISSED)) return;
+      if (this.onMark) this.onMark(p, st);
       if (st === CORRECT && (prev === WRONG || prev === MISSED || prev === CLOSE)) {
         this.stats.selfCorrected++;
         this.heard.delete(p);

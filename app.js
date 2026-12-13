@@ -19,7 +19,15 @@
     summary() { const o = { n: this.rows.length }; for (const k of ['e2e', 'wait', 'ms', 'net', 'align', 'paint']) o[k] = this.med(k) + '/' + this.p90(k); return o; } };
   window.__sabaqDiag = Diag;
 
+  // Words whose last judgement came from the demo or typed words (Input.sim): never the reciter's own (see Lesson).
+  // A mistake the reciter makes there later is theirs again; their own correct recitation leaves the word as it was.
+  const simDone = new Set();
+  function judged(p, st) {
+    if (Input.sim) simDone.add(p);
+    else if (st === WRONG || st === MISSED || st === CLOSE) simDone.delete(p);
+  }
   let T = new E.Tracker(M); // committed state
+  T.onMark = judged;
   let P = null;             // live preview (committed + words still being recognised)
 
   const $ = id => document.getElementById(id);
@@ -53,7 +61,7 @@
   Overrules.build();
   T.trust = Overrules.map;
   // A new tracker (Start over, the demos): always with the corrections the reciter taught Sabaq ("I said it right")
-  function newTracker(strict) { const t = new E.Tracker(M); t.strict = strict; t.trust = Overrules.map; return t; }
+  function newTracker(strict) { const t = new E.Tracker(M); t.strict = strict; t.trust = Overrules.map; t.onMark = judged; return t; }
 
   // Weak spots, remembered on this phone ('sabaq.history'): { word position: [times it needed work, the day of its
   // last mistake (ms), clean recitations since] }, at most 2,000 words, the most recent kept. Written only when a
@@ -2620,9 +2628,9 @@
   }
   function stopSim() {
     if (!Input.sim) return;
-    Lesson.markSim();   // (what it judged is never the reciter's)
+    settle();   // (the last words are judged here, still as simulated ones: see simDone)
     Input.sim = null;
-    setMic('idle'); settle();
+    setMic('idle');
   }
   function clean(s, a) { return window.QURAN[s - 1].a[a - 1][1].replace(/_/g, ' ').split(' '); }
   function playBuruj() {
@@ -2731,6 +2739,7 @@
     const heard = T.heard.get(p) || '', st = T.state[p], wasStopped = T.stopped === p, chk = ModelMic.checkOf(p);
     T.overrule(p);
     if (heard) Overrules.add(p, heard);
+    Lesson.unwrite(p);   // (a mistake already written to the history is taken back out)
     // (only the stopped word ends the stop: another word, from its dialog during a stop, leaves the countdown and the qari)
     if (wasStopped) { Coach.reset(); Qari.stop(); P = null; }
     handleEvents(); render(false);
@@ -2805,15 +2814,14 @@
   const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
   const Lesson = {
     helped: new Set(),               // words the qari gave this session (after a stop, or stuck)
-    saved: new Set(), cleaned: new Set(), // already written to the history this session
+    saved: new Map(), cleaned: new Set(), // already written to the history this session (saved: what it held before)
     c: -1, cleanAyahs: 0, done: new Set(), drill: null, dueOff: false, praised: [],
     // Words judged while the demo or typed words were playing (Input.sim): never written to the history (weak spots,
     // review reminders), never in the practise list. The summary still shows them.
-    simDone: new Set(),
-    markSim() { const st = T.state; for (let p = 0; p < st.length; p++) if (st[p] !== PENDING || T.flagged.has(p) || this.helped.has(p)) this.simDone.add(p); },
+    // (and the qari's help at a stop the demo or typed words made: that word stays in simDone)
+    simDone,
     // (real: only the reciter's own words, without those of a demo or typed words)
     sort(real) {
-      if (real && Input.sim) this.markSim();
       const s = { own: [], fixed: [], help: [], unclear: [], said: [] }, st = T.state;
       for (let p = 0; p < st.length; p++) {
         const v = st[p];
@@ -2831,7 +2839,7 @@
       const s = this.sort(true), now = Date.now(); let changed = false;
       for (const p of [...s.fixed, ...s.help]) {
         if (this.saved.has(p)) continue;
-        this.saved.add(p);
+        this.saved.set(p, History.map.get(p));
         const e = History.map.get(p); History.map.delete(p);
         History.map.set(p, [(e ? e[0] : 0) + 1, now, 0]); changed = true;
       }
@@ -2842,10 +2850,20 @@
         if (e[2] + 1 >= 4) History.map.delete(p); else History.map.set(p, [e[0], e[1], e[2] + 1]);
         changed = true;
       }
-      if (!changed) return;
+      if (changed) this.stored();
+    },
+    stored() {   // (the history saved, the weak-spot dots and the review chip brought up to date)
       History.save();
       if (shown >= 0 && weakDots()) { const su = M.surahs[shown]; for (let p = su.start; p < su.end; p++) { const sp = spans[p - su.start]; if (History.map.has(p)) sp.dataset.weak = ''; else delete sp.dataset.weak; } }
       this.showDue();
+    },
+    // "I said it right" on a word this session already wrote as a mistake (Finish, or the page hidden): the history
+    // gets back what it held for the word before
+    unwrite(p) {
+      if (!this.saved.has(p)) return;
+      const e = this.saved.get(p); this.saved.delete(p);
+      if (e) History.map.set(p, e); else History.map.delete(p);
+      this.stored();
     },
     reset() {
       this.write();

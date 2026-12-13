@@ -4,7 +4,9 @@
 //    reload: the history holds القول only, nothing from the demo (its slip on الجنود was written there before).
 // 2. The demo again, "I said it right" at its stop; the demo once more: no stop, الجنود amber (the demo's tracker
 //    uses the corrections the reciter taught, as Start over's does).
-// 3. Typed words with a mistake (85:3), then a reload: the history still holds القول only.
+// 3. Typed words with a mistake (85:3), then a reload: the history still holds القول only. Typed words ending on a
+//    wrong word (85:4, judged as they end), then a reload: still القول only. Typed words stopped at 85:3, then the
+//    reciter's own microphone and the same mistake there: theirs is remembered.
 // 4. A stop with its 3 s countdown; "I said it right" on another word (an earlier wrong word, from its dialog): the
 //    countdown goes on and the qari still says the stopped word.
 // 5. PC: "Start here" at 2:200, then the scrollbar dragged upward with the mouse: the page stays where it is dragged
@@ -86,6 +88,34 @@ const ok = (name, cond, info) => { console.log((cond ? '  ok   ' : '  FAIL ') + 
       await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForTimeout(1500);
       const h2 = await hist();
       ok('typed words with a mistake, then a reload: the history still holds القول only', typedMarks > 0 && h2.length === 1 && h2[0] === pos.qul, { typedMarks, h2 });
+
+      // typed words ending on a wrong word (الجنود for الأخدود): that last word is judged as they end, still theirs
+      const B4 = 'والسماء ذات البروج واليوم الموعود وشاهد ومشهود قتل أصحاب الأخدود';
+      const typed = async text => {
+        await page.evaluate(t => { document.getElementById('simText').value = t; document.getElementById('simGo').click(); }, text);
+        await page.waitForTimeout(1000);
+        for (let i = 0; i < 80 && await page.evaluate(() => document.getElementById('status').dataset.live !== 'off'); i++) await page.waitForTimeout(150);
+      };
+      const ukh = await page.evaluate(() => window.__sabaqLesson.pos(85, 5) - 1), mashhud = await page.evaluate(() => window.__sabaqLesson.pos(85, 3) + 1);
+      await typed(B4.replace('الأخدود', 'الجنود'));
+      const endMark = await page.evaluate(p => document.querySelector(`.w[data-p="${p}"]`).className, ukh);
+      await page.waitForTimeout(4000);   // (the qari says the word after the stop: not the reciter's help either)
+      await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForTimeout(1500);
+      const h3 = await hist();
+      ok('typed words ending on a wrong word (الجنود for الأخدود), then a reload: the history still holds القول only', /s4|s5|stopw/.test(endMark) && h3.length === 1 && h3[0] === pos.qul, { endMark, h3, ukh });
+
+      // typed words stopped at ومشهور; then the reciter's own microphone, and the same mistake made by the reciter:
+      // theirs is remembered, though typed words judged the word before
+      await typed(B4.replace('ومشهود', 'ومشهور'));
+      await page.click('#micBtn'); await page.waitForTimeout(700);
+      await say(['ومشهور']);
+      await page.waitForTimeout(600);
+      await say(['ومشهود', 'قتل', 'أصحاب', 'الأخدود']);
+      await page.waitForTimeout(800);
+      await page.click('#micBtn'); await page.waitForTimeout(500);
+      await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForTimeout(1500);
+      const h4 = await hist();
+      ok('typed words stopped at ومشهور, then the reciter says ومشهور there too: their mistake is remembered (and only it)', h4.includes(mashhud) && h4.length === 2 && h4.includes(pos.qul), { h4, mashhud });
       ok('no page errors (1-3)', !errs.length, errs);
       await ctx.close();
     }

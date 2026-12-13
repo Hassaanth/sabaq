@@ -52,7 +52,7 @@ function makeRepo(dir, branch) {
   git(work, 'add', '.'); git(work, 'commit', '-q', '-m', 'start');
   git(work, 'remote', 'add', 'origin', bare); git(work, 'push', '-q', 'origin', 'main');
   if (branch) git(work, 'checkout', '-q', '-b', branch);
-  return { work, bare, head: () => git(work, 'rev-parse', 'HEAD'), remoteHead: () => git(bare, 'rev-parse', 'main'),
+  return { work, bare, git: (...a) => git(work, ...a), head: () => git(work, 'rev-parse', 'HEAD'), remoteHead: () => git(bare, 'rev-parse', 'main'),
     url: () => JSON.parse(fs.readFileSync(path.join(work, 'asr-url.json'), 'utf8')).url, dirty: () => git(work, 'status', '--porcelain') };
 }
 
@@ -78,6 +78,7 @@ async function until(f, ms) { const end = Date.now() + ms; while (Date.now() < e
   const scenario = async (name, o, body) => {
     const dir = path.join(tmp, 'case' + (++k)), repo = makeRepo(dir, o.branch), log = path.join(dir, 'stub.log');
     alerts.length = 0; state.publicReady = o.ready !== false;
+    if (o.setup) o.setup(repo);
     const h0 = repo.head(), r0 = repo.remoteHead();
     const r = run(Object.assign({ REPO: repo.work, CLOUDFLARED: stub, STUB_LOG: log, HEALTH_TRIES: '3', CHECK_SECS: '60' }, o.env || {}));
     try { await body({ repo, h0, r0, r, log: () => launches(log) }); } catch (e) { ok(false, name, e.stack); }
@@ -134,6 +135,17 @@ async function until(f, ms) { const end = Date.now() + ms; while (Date.now() < e
   await scenario('permanent, already published', { env: { PUBLIC_URL: 'https://old-address.trycloudflare.com' } }, async ({ repo, h0, r0, r, log }) => {
     await until(() => /Already published/.test(r.out()), 9000);
     ok(log().length === 0 && repo.head() === h0 && repo.remoteHead() === r0, 'the same address again: no tunnel started (none named), no commit', r.out());
+  });
+
+  // committed on the PC, but the push failed (GitHub down, sign-in expired): the next start pushes it
+  const NEW = 'https://new-address.trycloudflare.com';
+  await scenario('permanent, committed but not pushed', { env: { PUBLIC_URL: NEW }, setup: repo => {
+    fs.writeFileSync(path.join(repo.work, 'asr-url.json'), JSON.stringify({ url: NEW, updated: '2026-02-01T00:00:00.000Z' }, null, 2) + '\n');
+    repo.git('commit', '-q', '-m', 'unpushed', '--', 'asr-url.json');
+  } }, async ({ repo, h0, r0, r, log }) => {
+    await until(() => repo.remoteHead() !== r0 || /Already published|Could not publish/.test(r.out()), 9000);
+    ok(!/Already published/.test(r.out()) && repo.remoteHead() === h0 && repo.head() === h0, 'the address committed but never pushed: pushed now, no new commit', r.out());
+    ok(repo.git('show', 'main:asr-url.json') === repo.git('--git-dir=' + repo.bare, 'show', 'main:asr-url.json'), 'and the remote has the new address', r.out());
   });
 
   for (const s of servers) s.close();

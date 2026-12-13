@@ -82,11 +82,14 @@ function tunnelAddress(out) {
 
 function git(args) { return execFileSync('git', args, { cwd: REPO, stdio: 'pipe' }).toString().trim(); }
 function publishedUrl() { try { return JSON.parse(fs.readFileSync(path.join(REPO, 'asr-url.json'), 'utf8')).url || null; } catch (e) { return null; } }
+// The address on GitHub, as this repository last saw it (origin/main moves only with a push that went through)
+function pushedUrl() { try { return JSON.parse(git(['show', 'origin/main:asr-url.json'])).url || null; } catch (e) { return null; } }
 // Writes the address to asr-url.json, commits and pushes it. Only from the main branch (GitHub Pages serves main):
 // on any other branch, nothing is written, committed or pushed. Returns true if it was published.
+// "Already published" only once the address reached GitHub: one committed here whose push failed is pushed again.
 function publish(url) {
   if (!PUBLISH) { console.log('Not publishing (PUBLISH=0). The address is', url); return false; }
-  if (publishedUrl() === url) { console.log('Already published:', url); return true; }
+  if (publishedUrl() === url && pushedUrl() === url) { console.log('Already published:', url); return true; }
   let branch = '';
   try { branch = git(['rev-parse', '--abbrev-ref', 'HEAD']); } catch (e) { /* not a repository */ }
   if (branch !== 'main') {
@@ -96,7 +99,7 @@ function publish(url) {
   }
   const file = path.join(REPO, 'asr-url.json');
   try {
-    fs.writeFileSync(file, JSON.stringify({ url, updated: new Date().toISOString() }, null, 2) + '\n');
+    if (publishedUrl() !== url) fs.writeFileSync(file, JSON.stringify({ url, updated: new Date().toISOString() }, null, 2) + '\n');
     git(['add', 'asr-url.json']);
     try { git(['commit', '-m', 'Speech server address: ' + url, '--', 'asr-url.json']); } catch (e) { /* unchanged */ }
     git(['push', '-q', 'origin', 'HEAD']);

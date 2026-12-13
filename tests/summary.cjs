@@ -121,6 +121,21 @@ const ok = (name, cond, info) => { console.log((cond ? '  ok   ' : '  FAIL ') + 
     await finish();
     const h2 = await page.evaluate(q => { const H = window.__sabaqLesson.History, e = H.map.get(q); return { e, days: e ? (H.dueAt(e) - e[1]) / 864e5 : null, chip: document.getElementById('dueChip').hidden ? '' : document.getElementById('dueGo').textContent }; }, pos.qul);
     ok('a clean recitation moves the word on to 3 days', h2.e && h2.e[2] === 1 && h2.days === 3 && h2.chip === 'Review due: 1 weak spot in Yaseen', h2);
+
+    // "I said it right" after Finish wrote the history: the word is taken back out of it, and loses its dot
+    await close(); await mic();
+    const bain = pos.a8 + (await ayah(36, 8)).length + 2;
+    await sayAyah(36, 8);
+    await say(['وجعلنا', 'من', 'الأرض', 'أيديهم']);
+    const st4 = await until(/Stop/, 6000);
+    await finish();
+    const h3 = await hist();
+    await close();
+    await page.click(`.w[data-p="${bain}"]`); await page.waitForTimeout(250);
+    await page.evaluate(() => [...document.querySelectorAll('dialog[open] button')].find(x => x.textContent === 'I said it right').click());
+    await page.waitForTimeout(300); await close();
+    const h4 = await hist(), dot4 = await page.evaluate(p => document.querySelector(`.w[data-p="${p}"]`).hasAttribute('data-weak'), bain);
+    ok('a wrong word written by Finish, then "I said it right": out of the history, no dot', st4 && !!h3[bain] && !h4[bain] && !dot4 && !!h4[pos.qul], { st4, h3, h4, dot4, bain });
     ok('no page errors', !errs.length, errs);
     await ctx.close();
 

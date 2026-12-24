@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Sabaq phone test</title>
+<!-- Tests whether this phone can run Sabaq's recognition by itself (phone-worker.js). Not linked from the app.
+     For tests: ?asrslow=N (each reading takes N times longer), ?soak=SECONDS, ?mic=SECONDS. -->
+<style>
+:root { color-scheme: light dark; --paper: #f4f6f3; --sheet: #fbfcfa; --ink: #16211e; --muted: #56625d; --pending: #8d9893; --rule: #d9e0dc; --lapis: #1f4f61; --lapis-ink: #fff; --ok: #2a7147; --ok-bg: #dff0e4; --mid: #8a5709; --mid-bg: #f8ead0; --bad: #a93033; --bad-bg: #f9dfdf; --now: #a7802f; }
+@media (prefers-color-scheme: dark) { :root { --paper: #0e1416; --sheet: #121a1c; --ink: #e4ebe8; --muted: #9aa8a3; --pending: #6b7873; --rule: #233033; --lapis: #6fb0c4; --lapis-ink: #0b1517; --ok: #7fcf9f; --ok-bg: #173323; --mid: #e9b160; --mid-bg: #3a2c14; --bad: #f59090; --bad-bg: #3d1d1e; --now: #d2b066; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 18px/1.45 -apple-system, system-ui, "Segoe UI", sans-serif; -webkit-text-size-adjust: 100%; }
+main { max-width: 640px; margin: 0 auto; padding: calc(20px + env(safe-area-inset-top)) 18px calc(32px + env(safe-area-inset-bottom)); }
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 8px; text-wrap: balance; }
+h2 { font-size: 1.15rem; margin: 0 0 4px; }
+p { margin: 0 0 10px; }
+.soft { color: var(--muted); font-size: .92rem; }
+section { background: var(--sheet); border: 1px solid var(--rule); border-radius: 14px; padding: 16px; margin: 16px 0; }
+button { font: inherit; font-weight: 600; cursor: pointer; border-radius: 12px; touch-action: manipulation; }
+.go { width: 100%; min-height: 60px; font-size: 1.15rem; border: 0; background: var(--lapis); color: var(--lapis-ink); }
+.go:disabled { opacity: .45; cursor: default; }
+.plain { width: 100%; min-height: 50px; border: 1px solid var(--lapis); background: none; color: var(--lapis); }
+:focus-visible { outline: 3px solid var(--now); outline-offset: 2px; }
+label { display: block; margin: 6px 0 4px; }
+select { width: 100%; min-height: 50px; font: inherit; padding: 0 12px; margin-bottom: 12px; border-radius: 12px; border: 1px solid var(--rule); background: var(--paper); color: var(--ink); }
+.say { margin: 14px 0 0; }
+.bar { height: 10px; border-radius: 5px; background: var(--rule); overflow: hidden; margin-top: 8px; }
+.bar i { display: block; height: 100%; width: 0; background: var(--lapis); }
+.verdict { margin-top: 14px; padding: 14px; border-radius: 12px; }
+.verdict b { display: block; font-size: 1.25rem; line-height: 1.25; margin-bottom: 4px; }
+.verdict p { margin: 0; }
+.good { background: var(--ok-bg); } .good b { color: var(--ok); }
+.mid { background: var(--mid-bg); } .mid b { color: var(--mid); }
+.bad { background: var(--bad-bg); } .bad b { color: var(--bad); }
+table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: .86rem; font-variant-numeric: tabular-nums; }
+td { padding: 5px 0; border-top: 1px solid var(--rule); vertical-align: top; }
+td:last-child { text-align: right; padding-left: 12px; }
+#words { direction: rtl; font: 1.7rem/2.1 "Geeza Pro", "Amiri Quran", "Scheherazade New", "Traditional Arabic", serif; max-height: 46vh; overflow-y: auto; margin: 12px 0 4px; padding: 0 4px; position: relative; }
+#words span { color: var(--pending); border-radius: 6px; padding: 0 3px; }
+#words .on { color: var(--ok); }
+#words .by { color: var(--ok); opacity: .55; }
+#words .at { color: var(--ink); box-shadow: inset 0 -3px 0 var(--now); }
+#words em { font-style: normal; font-size: .75em; color: var(--now); }
+footer { font-size: .8rem; color: var(--muted); } footer a { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+<h1>Can this phone follow you by itself?</h1>
+<p>Sabaq normally listens with the help of a computer. These tests show whether this phone can do it alone.</p>
+<p class="soft">The first test downloads about 25 MB once, so use Wi‑Fi. Your voice stays on this phone. Nothing is recorded and nothing is sent.</p>
+
+<section>
+  <h2>1. Is it fast enough?</h2>
+  <p class="soft">Takes under a minute. Keep this page open. Turn off Low Power Mode first if the battery icon is yellow.</p>
+  <button class="go" id="speedBtn">Run the speed test</button>
+  <div id="speedOut" aria-live="polite"></div><table id="speedFig" hidden></table>
+</section>
+
+<section>
+  <h2>2. Does it keep up with you?</h2>
+  <p class="soft">Recite for 20 seconds from the start of the surah. The words should light up as you say them.</p>
+  <label for="surah">Surah</label>
+  <select id="surah"><option value="76">76. Al-Insaan</option></select>
+  <button class="go" id="micBtn">Start reciting</button>
+  <div id="micOut" aria-live="polite"></div>
+  <div class="bar" id="levelBox" hidden><i id="level"></i></div>
+  <div id="words" lang="ar" hidden></div>
+  <p class="soft" id="legend" hidden>Green: heard. Pale green: passed, but not heard clearly. This test does not look for mistakes.</p>
+  <table id="micFig" hidden></table>
+</section>
+
+<section>
+  <h2>3. Does it stay fast?</h2>
+  <p class="soft">Ten minutes of hard work for the phone. It will get warm. Leave this page open with the screen on; nothing needs to be recited.</p>
+  <button class="go" id="soakBtn">Start the ten-minute test</button>
+  <div id="soakOut" aria-live="polite"></div><table id="soakFig" hidden></table>
+</section>
+
+<section>
+  <h2>Send the results</h2>
+  <p class="soft">Copies the figures of the tests you have run, to paste into a message.</p>
+  <button class="plain" id="copyBtn">Copy results</button>
+  <p class="say" id="copySay" aria-live="polite" hidden></p>
+  <textarea id="copyText" readonly hidden rows="8" style="width:100%"></textarea>
+  <table id="device"></table>
+</section>
+
+<footer>Speech model: quran-asr-tiny by Abdeladim Fadheli (<a href="models/phone/LICENSE.txt">MIT</a>). Runtime: ONNX Runtime Web, Microsoft (<a href="vendor/ort/LICENSE.txt">MIT</a>). Quran text: Tanzil Project.</footer>
+</main>
+<script src="quran-data.js"></script>
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id), Q = new URLSearchParams(location.search), now = () => performance.now();
+  const SOAK = +Q.get('soak') || 600, MIC_SECS = +Q.get('mic') || 20, SR = 16000;
+  const median = a => { const s = a.filter(Number.isFinite).sort((x, y) => x - y); return s.length ? s[(s.length - 1) >> 1] : NaN; };
+  const high = (a, q) => { const s = a.filter(Number.isFinite).sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : NaN; };
+  const GREEN = 300, AMBER = 600; // ms for a 5 s window
+  const results = {}; // what "Copy results" copies: title -> rows
+
+  // ---- showing things
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  function say(box, text, part) { // a line of text, with a bar if `part` (0-1) is given
+    let p = box.querySelector('.say'), b = box.querySelector('.bar'); if (!p) { box.textContent = ''; box.append(p = el('p', 'say')); }
+    if (p.textContent !== text) p.textContent = text;
+    if (part == null) { if (b) b.remove(); return; }
+    if (!b) { b = el('div', 'bar'); b.append(el('i')); box.append(b); } b.firstChild.style.width = Math.round(100 * Math.min(1, part)) + '%';
+  }
+  function verdict(box, kind, head, text) { box.textContent = ''; const v = el('div', 'verdict ' + kind); v.append(el('b', '', head), el('p', '', text)); box.append(v); }
+  function figures(id, title, rows) { const t = $(id); t.textContent = ''; for (const [a, b] of rows) { const r = el('tr'); r.append(el('td', '', a), el('td', '', b)); t.append(r); } t.hidden = false; if (title) results[title] = rows; }
+
+  // ---- this device
+  const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const osv = /OS (\d+[_.]\d+(?:[_.]\d+)?) like Mac/.exec(ua), brv = /(CriOS|FxiOS|EdgiOS|Version|Edg|Firefox|Chrome)\/([\d.]+)/.exec(ua);
+  const NAME = { CriOS: 'Chrome', FxiOS: 'Firefox', EdgiOS: 'Edge', Version: 'Safari', Edg: 'Edge' };
+  let simd = false; try { simd = WebAssembly.validate(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11)); } catch (e) { /* no WebAssembly */ }
+  const deviceRows = info => [
+    ['Device', (/iPhone/.test(ua) ? 'iPhone' : ios ? 'iPad' : /Android/.test(ua) ? 'Android' : navigator.platform || 'computer') + (osv ? ', iOS ' + osv[1].replace(/_/g, '.') : '')],
+    ['Browser', brv ? (NAME[brv[1]] || brv[1]) + ' ' + brv[2] : 'unknown'],
+    ['Cores reported', String(navigator.hardwareConcurrency || 'not told')],
+    ['Fast vector code (SIMD)', simd ? 'yes' : 'no'],
+    ['Cross-origin isolated', window.crossOriginIsolated ? 'yes' : 'no'],
+    ['Threads used', info ? String(info.threads) : 'known after a test'],
+  ];
+  figures('device', 'Device', deviceRows());
+
+  // ---- plain words for what went wrong
+  const WHY = {
+    simd: ['This phone’s software is too old for this', ios ? 'It needs iOS 16.4 or newer. Look in Settings › General › Software Update.' : 'The browser lacks “SIMD”. Update it, or use another browser.'],
+    missing: ['The speech model did not load', 'A file is missing on the website. This is not your phone’s fault. Please report it with “Copy results”.'],
+    network: ['The download did not finish', 'Check the internet connection, then tap the button again.'],
+    damaged: ['The download arrived damaged', 'Tap the button again to download it once more.'],
+    memory: ['The phone ran out of memory', 'Close other tabs and apps, reload this page, and try once more.'],
+    load: ['The speech model did not start', 'Reload this page and try once more. If it happens again, use “Copy results” and report it.'],
+  };
+  const err = (code, message) => Object.assign(new Error(message), { code });
+  function wrong(box, e) {
+    const w = WHY[e && e.code] || WHY.load; verdict(box, 'bad', w[0], w[1]);
+    results.Problem = [[String((e && e.code) || 'load'), String((e && e.message) || e).slice(0, 300)]];
+  }
+
+  // ---- the worker
+  let worker = null, ready = null, info = null, jobId = 0; const waiting = new Map(); let onLive = null, onProgress = null;
+  function getReady(progress) {
+    onProgress = progress; if (ready) return ready;
+    return ready = new Promise((ok, no) => {
+      const stop = e => { ready = null; if (worker) worker.terminate(); worker = null; info = null; for (const [, f] of waiting) f.no(e); waiting.clear(); no(e); };
+      try { worker = new Worker('phone-worker.js', { type: 'module' }); } catch (e) { return stop(err('load', e.message)); }
+      worker.onerror = e => stop(err('load', 'worker: ' + (e.message || 'did not start')));
+      const got = {};
+      worker.onmessage = ({ data: m }) => {
+        if (m.type === 'progress') { got[m.file] = m; let a = 0; for (const k in got) a += got[k].loaded; if (onProgress) onProgress(a); }
+        else if (m.type === 'error') stop(err(m.code, m.message));
+        else if (m.type === 'ready') { info = m; figures('device', 'Device', deviceRows(m)); if (!m.load.cached && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); ok(m); }
+        else if (m.type === 'result') { const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w.ok(m); } else if (onLive) onLive(m); }
+      };
+      worker.postMessage({ type: 'load', slow: +Q.get('asrslow') || 0 });
+    });
+  }
+  const run = m => new Promise((ok, no) => { m.type = 'run'; m.id = ++jobId; waiting.set(m.id, { ok, no }); worker.postMessage(m); }).then(r => { if (r.error) throw err(/memory|allocat/i.test(r.error) ? 'memory' : 'load', r.error); return r; });
+  const loadInto = box => { say(box, 'Getting the speech model ready…', 0); return getReady(n => say(box, n < 33e6 ? 'Downloading the speech model, once only…' : 'Starting the speech model…', n / 33.2e6)); };
+  const noise = secs => Float32Array.from({ length: Math.round(secs * SR) }, () => (Math.random() - 0.5) * 0.1);
+
+  // ---- one test at a time; the screen stays on; leaving the page spoils a timing
+  const BTN = ['speedBtn', 'micBtn', 'soakBtn'], LABEL = {}; let active = null, lock = null, left = false;
+  for (const b of BTN) LABEL[b] = $(b).textContent;
+  addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { left = true; if (active && active.hidden) active.hidden(); } });
+  function mark(v) { try { if (v) sessionStorage.setItem('sabaq-lab', v); else sessionStorage.removeItem('sabaq-lab'); } catch (e) { /* private mode */ } }
+  async function test(btn, out, fn) {
+    if (active) { if (active.btn === btn && active.stop) active.stop(); return; }
+    active = { btn, stop: null }; left = false; delete results.Problem; mark(btn);
+    for (const b of BTN) if (b !== btn) $(b).disabled = true; $(btn).disabled = true;
+    try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => { if (active) lock = l; else l.release(); }).catch(() => {}); } catch (e) { /* not there */ }
+    try { await fn(active); } catch (e) { wrong($(out), e); }
+    active = null; mark(''); if (lock) { lock.release().catch(() => {}); lock = null; }
+    for (const b of BTN) { $(b).disabled = false; $(b).textContent = LABEL[b]; }
+  }
+  const canStop = (a, label, stop) => { a.stop = stop; $(a.btn).textContent = label; $(a.btn).disabled = false; };
+  // (Safari reloads a page that used too much memory, without a word: say so)
+  try { const was = sessionStorage.getItem('sabaq-lab'); if (was && LABEL[was]) { mark(''); results.Problem = [['restarted', was]]; verdict($(was.replace('Btn', 'Out')), 'bad', 'The page restarted during this test', 'If you did not reload it yourself, the phone probably ran out of memory. Close other tabs and apps and try again.'); } } catch (e) { /* private mode */ }
+
+  // ---- 1. speed
+  const loadRows = m => [
+    ['Speech model', m.load.cached ? 'already on this phone' : 'downloaded in ' + (m.load.fetchMs / 1000).toFixed(1) + ' s' + (m.load.stored ? ', kept for next time' : ', could not be kept')],
+    ['Model ready after', (m.load.totalMs / 1000).toFixed(1) + ' s (files ' + m.load.fetchMs + ', start ' + m.load.createMs + ', warm-up ' + m.load.warmMs + ' ms)'],
+  ];
+  $('speedBtn').onclick = () => test('speedBtn', 'speedOut', async () => {
+    const box = $('speedOut'); $('speedFig').hidden = true;
+    const m = await loadInto(box), plan = [1, 2, 5, 10], rows = {}, live = []; let done = 0, five = null;
+    const step = () => say(box, 'Testing the speed…', ++done / (plan.length * 5 + 5));
+    for (const s of plan) { rows[s] = []; for (let i = 0; i < 5; i++) { const r = await run({ kind: 'verify', seg: -1, audio: noise(s) }); rows[s].push(r.ms); if (s === 5) five = r.parts; step(); } }
+    let last = null; for (let i = 0; i < 5; i++) { last = await run({ kind: 'partial', seg: -1, audio: noise(5), win: { base: 1000 } }); live.push(last.ms); step(); }
+    const w5 = median(rows[5]), tick = median(live), every = Math.max(120, 1.5 * tick);
+    if (left) verdict(box, 'mid', 'The test was interrupted', 'The page was not on the screen the whole time, so the figures below may be wrong. Run it again and stay on this page.');
+    else if (w5 <= GREEN) verdict(box, 'good', 'Yes, this phone is fast enough', 'It can follow your recitation by itself. Now try test 2.');
+    else if (w5 <= AMBER) verdict(box, 'mid', 'Borderline', 'It can follow you by itself, but the words will light up a little late. Test 2 shows how that feels.');
+    else verdict(box, 'bad', 'No, this phone is too slow', 'The words would light up well after you say them. Sabaq should keep using the computer for this phone.');
+    figures('speedFig', 'Speed test', [['Verdict', (left ? 'INTERRUPTED, ' : '') + (w5 <= GREEN ? 'GREEN' : w5 <= AMBER ? 'AMBER' : 'RED') + ' (5 s of sound in ' + w5 + ' ms; green to ' + GREEN + ', amber to ' + AMBER + ')'],
+      ...plan.map(s => [s + ' s of sound', median(rows[s]) + ' ms (' + Math.round(s * 1000 / Math.max(1, median(rows[s]))) + '× real time)']),
+      ['One live reading (5 s + 0.6 s of padding)', tick + ' ms'], ['Live readings it can sustain', (1000 / every).toFixed(1) + ' per second'],
+      ['Where 5 s goes', 'sound ' + five.features + ', model ' + five.model + ', words ' + five.decoding + ' ms'],
+      ...loadRows(m), ['Memory of the model', last.wasmMB == null ? 'not told' : last.wasmMB + ' MB']]);
+  });
+
+  // ---- 2. microphone
+  // the Quran's words with their places, as the engine counts them
+  const starts = []; { let p = 0; for (const s of window.QURAN || []) { starts.push(p); for (const a of s.a) p += a[1].split(' ').length; } }
+  if (window.QURAN) { const f = document.createDocumentFragment(); for (const s of QURAN) { const o = el('option', '', s.n + '. ' + s.en); o.value = s.n; f.append(o); } $('surah').textContent = ''; $('surah').append(f); $('surah').value = '76'; }
+  let shown = null;
+  function showWords(n) { // the opening ayahs, whole, about 60 words
+    const box = $('words'), s = QURAN[n - 1], spans = []; box.textContent = '';
+    for (let i = 0; i < s.a.length && spans.length < 60; i++) {
+      const d = s.a[i][0].split(' '), c = s.a[i][1].split(' ').length;
+      for (let w = 0; w < c; w++) { const x = el('span', '', d[w]); spans.push(x); box.append(x, ' '); }
+      box.append(el('em', '', '﴿' + (i + 1).toLocaleString('ar-EG') + '﴾'), ' ');
+    }
+    box.hidden = $('legend').hidden = false; box.scrollTop = 0; shown = { base: starts[n - 1], spans, c: 0, heard: 0 }; spans[0].className = 'at';
+  }
+  if (window.QURAN) { showWords(76); $('surah').onchange = () => { if (!active) showWords(+$('surah').value); }; }
+  // Which words a reading lights up: the next one or the one after it, or further on where two words in a row are found.
+  function follow(placed) {
+    const S = shown, at = placed.map(x => x.pos - S.base), has = new Set(at), fresh = [];
+    for (const [k, i] of at.entries()) {
+      if (i >= 0 && i < S.c && S.spans[i].className === 'by') { S.spans[i].className = 'on'; S.heard++; } // (a later reading heard it)
+      if (i < S.c || i >= S.spans.length || !(i - S.c <= 1 || (i - S.c <= 12 && (has.has(i - 1) || has.has(i + 1))))) continue;
+      for (; S.c < i; S.c++) S.spans[S.c].className = 'by';
+      S.spans[i].className = 'on'; S.c = i + 1; S.heard++; fresh.push(placed[k].at);
+    }
+    const n = S.spans[S.c]; if (fresh.length && n) { n.className = 'at'; const b = $('words'), y = n.offsetTop - b.clientHeight / 2; if (Math.abs(y - b.scrollTop) > 30) b.scrollTo({ top: y, behavior: 'smooth' }); }
+    return fresh;
+  }
+  const MIC_NO = {
+    NotAllowedError: ['The microphone was refused', ios ? 'To allow it, tap the button beside the web address, then Website Settings › Microphone › Allow. Also check Settings › Apps › Safari › Microphone. Then try again.' : 'Allow the microphone for this site in the browser, then try again.'],
+    NotFoundError: ['No microphone was found', 'Connect one, then try again.'],
+    NotReadableError: ['Another app is using the microphone', 'Close it (a call, a recorder), then try again.'],
+    none: ['This browser gives no microphone here', 'Open this page in Safari itself, not inside another app.'],
+    silent: ['The microphone sends no sound', 'Close other apps that may be using it, reload this page and try again.'],
+  };
+  const micWrong = name => { const w = MIC_NO[name] || MIC_NO.NotReadableError; verdict($('micOut'), 'bad', w[0], w[1]); results.Problem = [['microphone', name]]; };
+  $('micBtn').onclick = () => {
+    if (active) { test('micBtn'); return; }
+    if (!window.QURAN) { wrong($('micOut'), err('missing', 'quran-data.js')); return; }
+    // (the microphone opens inside this tap, and only once the model is there: it is never on during a download)
+    if (!info) { test('micBtn', 'micOut', async () => { await loadInto($('micOut')); say($('micOut'), 'Ready. Tap the button again and begin reciting.'); }); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { micWrong('none'); return; }
+    const ctx = new AC(); if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    const asked = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    test('micBtn', 'micOut', a => recite(a, ctx, asked));
+  };
+  let seg = 0;
+  async function recite(a, ctx, asked) {
+    const box = $('micOut'); $('micFig').hidden = true; showWords(+$('surah').value); say(box, 'Allow the microphone if the phone asks.');
+    let stream; try { stream = await asked; } catch (e) { ctx.close().catch(() => {}); micWrong(e.name); return; }
+    const S = shown, tick = [], back = [], lag = []; let samples = 0, t0 = 0, last = 0, level = 0, over = null, readings = 0, spoke = false;
+    const finish = new Promise(r => { over = r; });
+    // sound in, at the device's rate -> 16 kHz (as app.js: a low-pass, then averaging) -> 20 ms frames
+    const w = 2 * Math.PI * 7600 / ctx.sampleRate, cw = Math.cos(w), sec = q => { const al = Math.sin(w) / (2 * q), a0 = 1 + al; return { b0: (1 - cw) / 2 / a0, b1: (1 - cw) / a0, a1: -2 * cw / a0, a2: (1 - al) / a0, s1: 0, s2: 0 }; };
+    const lp = ctx.sampleRate > 19000 ? [sec(0.5412), sec(1.3066)] : [], ratio = ctx.sampleRate / SR; let pos = 0, acc = 0, n = 0, prev = 0, frame = new Float32Array(320), fn = 0;
+    const put = v => { frame[fn++] = v; if (fn === 320) { onFrame(frame); frame = new Float32Array(320); fn = 0; } };
+    const onAudio = buf => {
+      const t = now(); if (!t0) t0 = t - buf.length / ctx.sampleRate * 1000; last = t; samples += buf.length;
+      for (let x of buf) {
+        for (const f of lp) { const y = f.b0 * x + f.s1; f.s1 = f.b1 * x - f.a1 * y + f.s2; f.s2 = f.b0 * x - f.a2 * y; x = y; }
+        if (ratio < 1) { while (pos < 1) { put(prev + (x - prev) * pos); pos += ratio; } pos -= 1; prev = x; continue; }
+        acc += x; n++; if (++pos >= ratio) { pos -= ratio; put(acc / n); acc = 0; n = 0; }
+      }
+    };
+    // phrases, as app.js cuts them: begun by 60 ms of voice, ended by 650 ms of quiet, sent every 40 ms
+    let speaking = false, floor = 0.002, recent = [], frames = 0, runs = 0, quiet = 0, pre = [], unsent = [], len = 0, sentBase = -1;
+    const flush = extra => { if (!unsent.length) return; const o = new Float32Array(unsent.length * 320); unsent.forEach((f, i) => o.set(f, i * 320)); unsent = []; const base = S.base + Math.max(0, S.c - 2), m = { type: 'chunk', seg, audio: o, live: 1, whole: quiet >= 100, cap: now(), ...extra }; if (base !== sentBase) { sentBase = base; m.win = { base }; } worker.postMessage(m, [o.buffer]); };
+    const end = () => { flush(); worker.postMessage({ type: 'run', id: 'final', kind: 'final', seg, whole: true, cap: now() }); speaking = false; len = 0; quiet = 0; runs = 0; };
+    const begin = () => { speaking = true; seg++; sentBase = -1; quiet = 0; len = 0; };
+    function onFrame(f) {
+      let e = 0; for (const v of f) e += v * v; const rms = Math.sqrt(e / 320); level = Math.max(rms, level * 0.85); frames++;
+      recent.push(rms); if (recent.length > 150) recent.shift();
+      if (frames % 10 === 0) { const mn = Math.min(...recent); if (!speaking || mn < floor) floor = Math.max(0.0008, mn); }
+      const voiced = rms > Math.max(0.006, floor * 3);
+      if (!speaking) { pre.push(f); if (pre.length > 17) pre.shift(); runs = voiced ? runs + 1 : 0; if (runs >= 3) { begin(); spoke = true; unsent = pre; len = pre.length * 320; pre = []; } return; }
+      unsent.push(f); len += 320; quiet = voiced ? 0 : quiet + 20;
+      if (unsent.length >= 2) flush();
+      if (quiet >= 650) { end(); return; }
+      if ((len >= SR * 7 && quiet >= 300) || (len >= SR * 14 && quiet >= 100) || len >= SR * 25) { end(); begin(); floor = Math.max(0.0008, Math.min(...recent)); }
+    }
+    onLive = r => {
+      if (r.error || r.dropped) return;
+      const t = now(), fresh = follow(r.placed || []);
+      if (r.kind === 'partial') { readings++; tick.push(r.ms); back.push(t - r.cap); }
+      for (const at of fresh) lag.push(t - (r.cap - (r.len / SR - at) * 1000)); // (from the word's last letter being said)
+      if (S.c >= S.spans.length) over();
+    };
+    let node = null, src = null, mute = null;
+    try {
+      if (ctx.state !== 'running') await ctx.resume();
+      src = ctx.createMediaStreamSource(stream); mute = ctx.createGain(); mute.gain.value = 0;
+      try {
+        const code = 'registerProcessor("lab",class extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(1024);this.n=0}process(i){const c=i[0]&&i[0][0];if(c)for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];if(this.n===1024){this.port.postMessage(this.b,[this.b.buffer]);this.b=new Float32Array(1024);this.n=0}}return true}})';
+        const url = URL.createObjectURL(new Blob([code], { type: 'application/javascript' })); await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+        node = new AudioWorkletNode(ctx, 'lab', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] }); node.port.onmessage = e => onAudio(e.data);
+      } catch (e) { node = ctx.createScriptProcessor(4096, 1, 1); node.onaudioprocess = e => onAudio(e.inputBuffer.getChannelData(0)); }
+      src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+      canStop(a, 'Stop', () => over()); a.hidden = () => over(); $('levelBox').hidden = false;
+      const from = now();
+      const clock = setInterval(() => {
+        const s = (now() - (t0 || now())) / 1000; $('level').style.width = Math.round(100 * Math.min(1, Math.max(0, Math.log10(Math.max(level, 1e-4) / 0.003) / 1.7))) + '%';
+        if (!samples && now() - from > 4000) { over('silent'); return; }
+        say(box, !samples ? 'Starting the microphone…' : 'Recite now. ' + Math.max(0, Math.ceil(MIC_SECS - s)) + ' s left. ' + (tick.length ? 'Each reading: ' + median(tick.slice(-5)) + ' ms.' : ''));
+        if (s >= MIC_SECS) over();
+      }, 100);
+      const how = await finish; clearInterval(clock); a.stop = a.hidden = null; $('micBtn').disabled = true;
+      const wall = (last - t0) / 1000, got = samples / ctx.sampleRate;
+      if (speaking) end(); await new Promise(r => setTimeout(r, 1500)); // (the last phrase's reading)
+      if (how === 'silent') { micWrong('silent'); return; }
+      const T = median(tick), L = median(lag), all = S.c;
+      if (!spoke) verdict(box, 'mid', 'No voice was heard', 'The bar did not move. Hold the phone closer and recite louder, then try again.');
+      else if (!all) verdict(box, 'mid', 'It heard you, but not these words', 'Check that the surah chosen is the one you recite, and begin at its first word.');
+      else if (left) verdict(box, 'mid', 'The test was cut short', 'The page left the screen. Run it again and stay on this page.');
+      else verdict(box, L <= 700 ? 'good' : L <= 1200 ? 'mid' : 'bad', 'It followed ' + all + ' words', 'They lit up about ' + (L / 1000).toFixed(1) + ' s after you said them. You are the judge: did that feel quick enough?');
+      figures('micFig', 'Recitation, surah ' + $('surah').value, [['Words passed / heard clearly', all + ' / ' + S.heard], ['Word said to word lit', Math.round(L) + ' ms (slowest tenth ' + Math.round(high(lag, 0.9)) + ')'],
+        ['Time per reading', T + ' ms (slowest ' + Math.max(0, ...tick) + ')'], ['Newest sound to its reading', Math.round(median(back)) + ' ms (slowest tenth ' + Math.round(high(back, 0.9)) + ')'], ['Readings', readings + ' in ' + wall.toFixed(0) + ' s'],
+        ['Sound lost', Math.max(0, wall - got).toFixed(2) + ' s of ' + wall.toFixed(1)], ['Microphone', ctx.sampleRate + ' Hz, ' + (node.port ? 'worklet' : 'older path')]].map(([k, v]) => [k, v.replace(/NaN ms.*/, 'none')]));
+    } finally { onLive = null; stream.getTracks().forEach(t => t.stop()); try { if (node) node.disconnect(); if (src) src.disconnect(); } catch (e) { /* gone */ } ctx.close().catch(() => {}); $('levelBox').hidden = true; }
+  }
+
+  // ---- 3. ten minutes, back to back
+  $('soakBtn').onclick = () => test('soakBtn', 'soakOut', async a => {
+    const box = $('soakOut'); $('soakFig').hidden = true;
+    const m = await loadInto(box), all = [], mins = [], x = noise(5), MIN = Math.min(60, SOAK / 10); let stop = false, mb0 = null, mb1 = null;
+    canStop(a, 'Stop this test', () => { stop = true; });
+    const t0 = now(); let cutAt = null; a.hidden = () => { stop = true; cutAt = now(); };
+    while (!stop && now() - t0 < SOAK * 1000) {
+      const r = await run({ kind: 'partial', seg: -1, audio: x, win: { base: 1000 } }), k = Math.min(9, Math.floor((now() - t0) / 1000 / MIN));
+      all.push(r.ms); (mins[k] = mins[k] || []).push(r.ms); if (mb0 == null) mb0 = r.wasmMB; mb1 = r.wasmMB;
+      const s = Math.max(0, SOAK - (now() - t0) / 1000); say(box, Math.floor(s / 60) + ' min ' + String(Math.floor(s % 60)).padStart(2, '0') + ' s left. Now ' + r.ms + ' ms per reading.', 1 - s / SOAK);
+    }
+    a.stop = a.hidden = null; const secs = ((cutAt || now()) - t0) / 1000, md = mins.map(median), A = md[0], B = md[md.length - 1], M = median(all);
+    if (secs < SOAK * 0.98) verdict(box, 'mid', 'Stopped after ' + Math.floor(secs / 60) + ' min ' + Math.floor(secs % 60) + ' s', cutAt ? 'The page left the screen or the phone locked. Run it again and keep the page open.' : 'The figures so far are below.');
+    else if (B <= A * 1.25) verdict(box, 'good', 'It stayed fast', 'No real slowdown in ten minutes. Is the phone hot? Please note that too.');
+    else verdict(box, B <= AMBER ? 'mid' : 'bad', 'It slowed down as it warmed up', 'From ' + A + ' to ' + B + ' ms per reading. Is the phone hot? Please note that too.');
+    figures('soakFig', 'Ten-minute test', [['Each tenth of the test', md.join(', ') + ' ms'], ['Readings', String(all.length) + ' in ' + Math.round(secs) + ' s'], ['Middle / slowest', M + ' / ' + Math.max(...all) + ' ms'], ['Over three times the middle', String(all.filter(v => v > 3 * M).length)], ['Memory of the model', mb0 == null ? 'not told' : mb0 + ' MB, then ' + mb1 + ' MB'], ['Threads', String(m.threads)]]);
+  });
+
+  // ---- copy
+  $('copyBtn').onclick = async () => {
+    const text = ['Sabaq phone test, ' + new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC', ...Object.entries(results).flatMap(([t, rows]) => ['', t, ...rows.map(r => '  ' + r[0] + ': ' + r[1])]), '', ua].join('\n');
+    const s = $('copySay'); s.hidden = false;
+    try { await navigator.clipboard.writeText(text); s.textContent = 'Copied. Now paste it into a message.'; }
+    catch (e) { const t = $('copyText'); t.hidden = false; t.value = text; t.focus(); t.select(); s.textContent = 'Press and hold the text below, then choose Copy.'; }
+  };
+})();
+</script>
+</body>
+</html>

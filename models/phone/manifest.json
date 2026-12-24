@@ -1,0 +1,45 @@
+{
+  "id": "quran-asr-tiny",
+  "revision": "a291b33",
+  "source": "https://huggingface.co/Abdou/quran-asr-tiny",
+  "licence": "MIT",
+  "frameMs": 40,
+  "blank": 0,
+  "accept": 6,
+  "features": {
+    "type": "kaldi-fbank",
+    "sampleRate": 16000,
+    "bins": 80,
+    "frameMs": 25,
+    "hopMs": 10,
+    "lowHz": 20,
+    "highHz": 7600,
+    "window": "povey",
+    "preemphasis": 0.97,
+    "dither": 0,
+    "snipEdges": false,
+    "normalise": false
+  },
+  "model": {
+    "file": "model.int8.onnx",
+    "bytes": 18850806,
+    "sha256": "58de6db034bb4f6516b3bc1c68e7a0ac4e77abffe603a550ee87b39dcd0c7ac6"
+  },
+  "tokens": {
+    "file": "tokens.txt",
+    "bytes": 180,
+    "sha256": "75b53814499cee84a07c7b7a318524d30bcaf84273c0f8b28a04176023e8c74f"
+  },
+  "spelling": {
+    "file": "spelling.json",
+    "bytes": 69970,
+    "sha256": "7adff00aa1d4b0413a3a89f898117682a22639624b3666121f6de785e0fb346a"
+  },
+  "runtime": {
+    "version": "1.31.0-dev.20260914-8d85527a0",
+    "script": "../../vendor/ort/ort.wasm.bundle.min.mjs",
+    "file": "../../vendor/ort/ort-wasm-simd-threaded.wasm",
+    "bytes": 14264838,
+    "sha256": "06ba057753da3847e4c24f02d91ab133455b0817c69a44993a9a53a2146df9e3"
+  }
+}

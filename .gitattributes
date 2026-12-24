@@ -1,0 +1,3 @@
+# (their fingerprints are checked by phone-worker.js: never change a line ending in them)
+models/phone/** -text
+vendor/ort/** -text
